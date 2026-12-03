@@ -93,3 +93,10 @@ export interface RegisterRuntimeValue {
   updatedAt: number;
   error?: string;
 }
+
+export interface RegisterFeedback {
+  status: 'pending' | 'read_ok' | 'write_ok' | 'error';
+  changed?: boolean;
+  changedUntil?: number;
+  seq: number;
+}

@@ -11,7 +11,7 @@ import {
 import { decodeRegisterValue, encodeRegisterValue } from './core/dataCodec';
 import { planBatchReadChunks, planBatchWriteChunks, type BatchWriteItem } from './core/modbusRtu';
 import { SerialModbusManager } from './core/serialManager';
-import type { ProtocolConfig, RegisterDef, RegisterRuntimeValue } from './types/protocol';
+import type { ProtocolConfig, RegisterDef, RegisterFeedback, RegisterRuntimeValue } from './types/protocol';
 import type { LogEntry, ModbusPacketEntry, SerialConnectionState } from './types/serial';
 
 const MAX_LOGS = 2000;
@@ -35,6 +35,7 @@ export function App() {
   }));
 
   const [values, setValues] = useState<Record<string, RegisterRuntimeValue>>({});
+  const [feedbacks, setFeedbacks] = useState<Record<string, RegisterFeedback>>({});
   const [draftInputs, setDraftInputs] = useState<Record<string, string>>({});
   const [dirtyIds, setDirtyIds] = useState<Set<string>>(() => new Set());
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
@@ -53,6 +54,69 @@ export function App() {
   const pollRunningRef = useRef(false);
   const slaveRef = useRef(slaveAddress);
   slaveRef.current = slaveAddress;
+  const feedbackSeqRef = useRef(1);
+  const feedbackTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const valuesRef = useRef<Record<string, RegisterRuntimeValue>>({});
+
+  const setRegFeedback = useCallback(
+    (regIds: string[], status: RegisterFeedback['status'], changedMap?: Record<string, boolean>) => {
+      const seq = feedbackSeqRef.current++;
+      const now = Date.now();
+      const CHANGED_HOLD_MS = 3000;
+
+      setFeedbacks((prev) => {
+        const next = { ...prev };
+        for (const id of regIds) {
+          const prevFb = prev[id];
+          const isNewChange = Boolean(changedMap?.[id]);
+          const keepPrevChange =
+            (status === 'read_ok' || status === 'pending') &&
+            !isNewChange &&
+            prevFb?.changedUntil !== undefined &&
+            prevFb.changedUntil > now;
+
+          const changed = isNewChange || keepPrevChange;
+          const changedUntil = isNewChange
+            ? now + CHANGED_HOLD_MS
+            : keepPrevChange
+              ? prevFb?.changedUntil
+              : undefined;
+
+          next[id] = { status, changed, changedUntil, seq };
+        }
+        return next;
+      });
+
+      for (const id of regIds) {
+        const oldTimer = feedbackTimersRef.current.get(id);
+        if (oldTimer) {
+          clearTimeout(oldTimer);
+          feedbackTimersRef.current.delete(id);
+        }
+        if (status === 'read_ok' || status === 'write_ok') {
+          const holdMs = changedMap?.[id] ? CHANGED_HOLD_MS : 1400;
+          const timer = setTimeout(() => {
+            feedbackTimersRef.current.delete(id);
+            setFeedbacks((prev) => {
+              const cur = prev[id];
+              if (!cur) return prev;
+              if (cur.seq !== seq && (!cur.changedUntil || cur.changedUntil > Date.now())) {
+                return prev;
+              }
+              if (cur.changedUntil && cur.changedUntil > Date.now()) {
+                return prev;
+              }
+              const next = { ...prev };
+              delete next[id];
+              return next;
+            });
+          }, holdMs);
+          feedbackTimersRef.current.set(id, timer);
+        }
+      }
+    },
+    []
+  );
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -140,45 +204,59 @@ export function App() {
     await managerRef.current?.disconnect();
   };
 
-  const applyReadRegs = useCallback((reg: RegisterDef, rawRegs: number[]) => {
-    const decoded = decodeRegisterValue(reg, rawRegs);
-    setValues((prev) => ({
-      ...prev,
-      [reg.id]: {
+  const applyReadRegs = useCallback(
+    (reg: RegisterDef, rawRegs: number[]) => {
+      const decoded = decodeRegisterValue(reg, rawRegs);
+      const prevVal = valuesRef.current[reg.id];
+      const changed = Boolean(prevVal && prevVal.rawHex !== decoded.rawHex);
+      const nextVal: RegisterRuntimeValue = {
         rawRegs,
         rawHex: decoded.rawHex,
         displayValue: decoded.displayValue,
         editValue: decoded.editValue,
         updatedAt: Date.now(),
-      },
-    }));
-    // 若用户未手动编辑该行，则同步更新输入框
-    setDirtyIds((dirty) => {
-      if (!dirty.has(reg.id)) {
-        setDraftInputs((prevDraft) => ({ ...prevDraft, [reg.id]: decoded.editValue }));
-      }
-      return dirty;
-    });
-  }, []);
+      };
+      valuesRef.current[reg.id] = nextVal;
 
-  const markRegError = useCallback((regId: string, error: string) => {
-    setValues((prev) => ({
-      ...prev,
-      [regId]: {
-        rawRegs: prev[regId]?.rawRegs ?? [],
-        rawHex: prev[regId]?.rawHex ?? '',
-        displayValue: prev[regId]?.displayValue ?? '',
-        editValue: prev[regId]?.editValue ?? '',
-        updatedAt: Date.now(),
-        error,
-      },
-    }));
-  }, []);
+      setValues((prev) => ({
+        ...prev,
+        [reg.id]: nextVal,
+      }));
+      setRegFeedback([reg.id], 'read_ok', { [reg.id]: changed });
+      // 若用户未手动编辑该行，则同步更新输入框
+      setDirtyIds((dirty) => {
+        if (!dirty.has(reg.id)) {
+          setDraftInputs((prevDraft) => ({ ...prevDraft, [reg.id]: decoded.editValue }));
+        }
+        return dirty;
+      });
+    },
+    [setRegFeedback]
+  );
+
+  const markRegError = useCallback(
+    (regId: string, error: string) => {
+      setValues((prev) => ({
+        ...prev,
+        [regId]: {
+          rawRegs: prev[regId]?.rawRegs ?? [],
+          rawHex: prev[regId]?.rawHex ?? '',
+          displayValue: prev[regId]?.displayValue ?? '',
+          editValue: prev[regId]?.editValue ?? '',
+          updatedAt: Date.now(),
+          error,
+        },
+      }));
+      setRegFeedback([regId], 'error');
+    },
+    [setRegFeedback]
+  );
 
   const handleReadSingle = useCallback(
     async (reg: RegisterDef) => {
       const mgr = managerRef.current;
       if (!mgr || !serialState.connected) return;
+      setRegFeedback([reg.id], 'pending');
       try {
         const res = await mgr.readRegisters(
           slaveRef.current,
@@ -196,7 +274,7 @@ export function App() {
         showToast(`读取 ${reg.name} 失败：${msg}`);
       }
     },
-    [serialState.connected, applyReadRegs, markRegError, showToast]
+    [serialState.connected, applyReadRegs, markRegError, setRegFeedback, showToast]
   );
 
   const handleBatchRead = useCallback(
@@ -212,6 +290,10 @@ export function App() {
 
       try {
         for (const chunk of chunks) {
+          setRegFeedback(
+            chunk.registers.map((r) => r.id),
+            'pending'
+          );
           try {
             const res = await mgr.readRegisters(
               slaveRef.current,
@@ -243,7 +325,7 @@ export function App() {
         if (!silent) setBusy(false);
       }
     },
-    [applyReadRegs, markRegError, showToast]
+    [applyReadRegs, markRegError, setRegFeedback, showToast]
   );
 
   const handleWriteSingle = useCallback(
@@ -260,6 +342,7 @@ export function App() {
       }
 
       setBusy(true);
+      setRegFeedback([reg.id], 'pending');
       try {
         const writeFc = reg.writeFunc ?? (encoded.length > 1 ? 16 : 6);
         if (encoded.length === 1 && writeFc !== 16) {
@@ -283,9 +366,11 @@ export function App() {
           next.delete(reg.id);
           return next;
         });
+        setRegFeedback([reg.id], 'write_ok');
         showToast(`写入成功：${reg.name}`);
         if (reg.access === 'rw') {
           await handleReadSingle(reg);
+          setRegFeedback([reg.id], 'write_ok');
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -295,7 +380,7 @@ export function App() {
         setBusy(false);
       }
     },
-    [serialState.connected, draftInputs, handleReadSingle, markRegError, showToast]
+    [serialState.connected, draftInputs, handleReadSingle, markRegError, setRegFeedback, showToast]
   );
 
   const handleBatchWriteDirty = useCallback(
@@ -322,6 +407,8 @@ export function App() {
 
       try {
         for (const chunk of chunks) {
+          const ids = chunk.items.map((it) => it.reg.id);
+          setRegFeedback(ids, 'pending');
           try {
             if (chunk.func === 16 || chunk.regs.length > 1) {
               await mgr.writeMultiple(
@@ -344,6 +431,7 @@ export function App() {
               for (const it of chunk.items) next.delete(it.reg.id);
               return next;
             });
+            setRegFeedback(ids, 'write_ok');
             okCount += chunk.items.length;
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
@@ -357,12 +445,16 @@ export function App() {
         const readableWritten = regs.filter((r) => r.access === 'rw');
         if (readableWritten.length > 0) {
           await handleBatchRead(readableWritten, true);
+          setRegFeedback(
+            readableWritten.map((r) => r.id),
+            'write_ok'
+          );
         }
       } finally {
         setBusy(false);
       }
     },
-    [serialState.connected, draftInputs, markRegError, handleBatchRead, showToast]
+    [serialState.connected, draftInputs, markRegError, handleBatchRead, setRegFeedback, showToast]
   );
 
   const handleQuickModeWrite = async (address: number, value: number, label: string) => {
@@ -444,6 +536,7 @@ export function App() {
           config={config}
           connected={serialState.connected}
           values={values}
+          feedbacks={feedbacks}
           draftInputs={draftInputs}
           dirtyIds={dirtyIds}
           selectedIds={selectedIds}

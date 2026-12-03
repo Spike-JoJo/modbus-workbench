@@ -1,10 +1,24 @@
 import { useRef, useState } from 'react';
-import { Code2, Download, Pencil, Plus, RotateCcw, Table2, Trash2, Upload } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUp,
+  ChevronDown,
+  ChevronRight,
+  Code2,
+  Download,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Table2,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import { validateProtocolConfig } from '../config/schemaValidator';
 import { formatAddressHex } from '../core/modbusRtu';
 import type {
   AccessMode,
   ByteOrder,
+  GroupDef,
   ModbusFunctionCode,
   ModeTag,
   ProtocolConfig,
@@ -69,6 +83,8 @@ export function ConfigEditorView({
   const [enumMapText, setEnumMapText] = useState('');
   const [bitMapText, setBitMapText] = useState('');
   const [newGroupName, setNewGroupName] = useState('');
+  const [newGroupMode, setNewGroupMode] = useState<ModeTag>('common');
+  const [groupsExpanded, setGroupsExpanded] = useState(true);
   const [search, setSearch] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -188,9 +204,44 @@ export function ConfigEditorView({
     const id = `grp_${Date.now().toString(36)}`;
     onConfigChange({
       ...config,
-      groups: [...config.groups, { id, name, modeTag: 'common' }],
+      groups: [...config.groups, { id, name, modeTag: newGroupMode }],
     });
     setNewGroupName('');
+    setGroupsExpanded(true);
+    onNotify(`已新增分组：${name}`);
+  };
+
+  const updateGroup = (groupId: string, patch: Partial<GroupDef>) => {
+    onConfigChange({
+      ...config,
+      groups: config.groups.map((g) => (g.id === groupId ? { ...g, ...patch } : g)),
+    });
+  };
+
+  const moveGroup = (index: number, delta: -1 | 1) => {
+    const target = index + delta;
+    if (target < 0 || target >= config.groups.length) return;
+    const next = [...config.groups];
+    const [item] = next.splice(index, 1);
+    next.splice(target, 0, item);
+    onConfigChange({ ...config, groups: next });
+  };
+
+  const deleteGroup = (groupId: string) => {
+    const usedCount = config.registers.filter((r) => r.group === groupId).length;
+    if (usedCount > 0) {
+      window.alert(`该分组下仍有 ${usedCount} 个寄存器，请先将其移到其他分组或删除后再移除此分组。`);
+      return;
+    }
+    if (config.groups.length <= 1) {
+      window.alert('至少需要保留一个分组。');
+      return;
+    }
+    onConfigChange({
+      ...config,
+      groups: config.groups.filter((g) => g.id !== groupId),
+    });
+    onNotify('已删除分组');
   };
 
   const filteredRegs = config.registers.filter((r) => {
@@ -352,8 +403,8 @@ export function ConfigEditorView({
                     }
                   />
                 </div>
-                <div className="field">
-                  <label>新增分组</label>
+                <div className="field" style={{ gridColumn: 'span 2' }}>
+                  <label>新增分组（名称 + 所属模式）</label>
                   <div style={{ display: 'flex', gap: 4 }}>
                     <input
                       className="input"
@@ -361,12 +412,100 @@ export function ConfigEditorView({
                       placeholder="分组名称..."
                       value={newGroupName}
                       onChange={(e) => setNewGroupName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') addGroup();
+                      }}
                     />
-                    <button className="btn btn-primary" onClick={addGroup}>
+                    <select
+                      className="select"
+                      value={newGroupMode}
+                      onChange={(e) => setNewGroupMode(e.target.value as ModeTag)}
+                    >
+                      <option value="common">常规模式</option>
+                      <option value="accu">ACCU 模式</option>
+                      <option value="calibration">RN8209 校表</option>
+                    </select>
+                    <button className="btn btn-primary" onClick={addGroup} title="新增分组">
                       <Plus size={13} />
+                      添加
                     </button>
                   </div>
                 </div>
+              </div>
+
+              <div style={{ borderTop: '1px solid var(--border)', paddingTop: 8 }}>
+                <button
+                  className="btn btn-xs"
+                  onClick={() => setGroupsExpanded((v) => !v)}
+                  style={{ background: 'transparent', border: 'none', padding: '2px 0' }}
+                >
+                  {groupsExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                  <span>分组管理 ({config.groups.length} 组 — 可直接编辑名称、模式、说明或调整顺序)</span>
+                </button>
+
+                {groupsExpanded && (
+                  <div className="group-editor-list">
+                    {config.groups.map((g, idx) => {
+                      const regCount = config.registers.filter((r) => r.group === g.id).length;
+                      return (
+                        <div key={g.id} className="group-editor-row">
+                          <span className="val-hex" title={`组 ID: ${g.id}`}>
+                            {g.id} ({regCount})
+                          </span>
+                          <input
+                            className="input input-sm"
+                            value={g.name}
+                            onChange={(e) => updateGroup(g.id, { name: e.target.value })}
+                            placeholder="分组名称"
+                          />
+                          <select
+                            className="select select-sm"
+                            value={g.modeTag ?? 'common'}
+                            onChange={(e) => updateGroup(g.id, { modeTag: e.target.value as ModeTag })}
+                          >
+                            <option value="common">常规 (common)</option>
+                            <option value="standard">常规 (standard)</option>
+                            <option value="accu">ACCU 模式</option>
+                            <option value="calibration">RN8209 校表</option>
+                          </select>
+                          <input
+                            className="input input-sm"
+                            value={g.description ?? ''}
+                            onChange={(e) =>
+                              updateGroup(g.id, { description: e.target.value || undefined })
+                            }
+                            placeholder="分组说明（可选）"
+                          />
+                          <div style={{ display: 'flex', gap: 3 }}>
+                            <button
+                              className="btn btn-xs"
+                              disabled={idx === 0}
+                              onClick={() => moveGroup(idx, -1)}
+                              title="上移"
+                            >
+                              <ArrowUp size={12} />
+                            </button>
+                            <button
+                              className="btn btn-xs"
+                              disabled={idx === config.groups.length - 1}
+                              onClick={() => moveGroup(idx, 1)}
+                              title="下移"
+                            >
+                              <ArrowDown size={12} />
+                            </button>
+                            <button
+                              className="btn btn-xs btn-danger"
+                              onClick={() => deleteGroup(g.id)}
+                              title="删除空分组"
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </div>
 

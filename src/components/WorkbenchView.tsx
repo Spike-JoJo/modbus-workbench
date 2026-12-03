@@ -14,6 +14,7 @@ import type {
   ModeTag,
   ProtocolConfig,
   RegisterDef,
+  RegisterFeedback,
   RegisterRuntimeValue,
 } from '../types/protocol';
 
@@ -21,6 +22,7 @@ interface WorkbenchViewProps {
   config: ProtocolConfig;
   connected: boolean;
   values: Record<string, RegisterRuntimeValue>;
+  feedbacks: Record<string, RegisterFeedback>;
   draftInputs: Record<string, string>;
   dirtyIds: Set<string>;
   selectedIds: Set<string>;
@@ -51,6 +53,7 @@ export function WorkbenchView({
   config,
   connected,
   values,
+  feedbacks,
   draftInputs,
   dirtyIds,
   selectedIds,
@@ -335,6 +338,7 @@ export function WorkbenchView({
             <tbody>
               {visibleRegisters.map((reg) => {
                 const rt = values[reg.id];
+                const fb = feedbacks[reg.id];
                 const isDirty = dirtyIds.has(reg.id);
                 const draft = draftInputs[reg.id] ?? rt?.editValue ?? '';
                 const canRead = reg.access !== 'wo';
@@ -342,8 +346,18 @@ export function WorkbenchView({
                 const readFc = reg.readFunc ?? 3;
                 const writeFc = reg.writeFunc ?? (reg.length > 1 ? 16 : 6);
 
+                const rowClasses = [
+                  isDirty ? 'dirty-row' : '',
+                  fb?.status === 'pending' ? 'row-pending' : '',
+                  fb?.status === 'read_ok' ? 'row-read-ok' : '',
+                  fb?.status === 'write_ok' ? 'row-write-ok' : '',
+                  fb?.status === 'error' ? 'row-error' : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ');
+
                 return (
-                  <tr key={reg.id} className={isDirty ? 'dirty-row' : undefined}>
+                  <tr key={reg.id} className={rowClasses || undefined}>
                     <td>
                       <input
                         type="checkbox"
@@ -397,11 +411,33 @@ export function WorkbenchView({
                         <div className="val-err">{rt.error}</div>
                       ) : rt ? (
                         <>
-                          <div className="val-display">{rt.displayValue}</div>
+                          <div className={`val-display ${fb?.changed ? 'val-changed' : ''}`}>
+                            {rt.displayValue}
+                            {fb?.status === 'pending' && (
+                              <span className="fb-pill fb-pill-pending">读写中</span>
+                            )}
+                            {fb?.status === 'read_ok' &&
+                              (fb.changed ? (
+                                <span className="fb-pill fb-pill-changed">✓ 已更新</span>
+                              ) : (
+                                <span className="fb-pill fb-pill-read">✓ 已读</span>
+                              ))}
+                            {fb?.status === 'write_ok' && (
+                              <span className="fb-pill fb-pill-write">✓ 已写</span>
+                            )}
+                          </div>
                           <div className="val-hex">{rt.rawHex}</div>
                         </>
                       ) : (
-                        <span style={{ color: 'var(--text-dim)' }}>—</span>
+                        <span style={{ color: 'var(--text-dim)' }}>
+                          —
+                          {fb?.status === 'pending' && (
+                            <span className="fb-pill fb-pill-pending">读写中</span>
+                          )}
+                          {fb?.status === 'write_ok' && (
+                            <span className="fb-pill fb-pill-write">✓ 已写</span>
+                          )}
+                        </span>
                       )}
                     </td>
                     <td>
