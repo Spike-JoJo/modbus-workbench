@@ -1,0 +1,229 @@
+import { describe, expect, it } from 'vitest';
+import defaultJson from '../config/aevac-rtx5.modbus.json';
+import { validateProtocolConfig } from '../config/schemaValidator';
+import { decodeRegisterValue, encodeRegisterValue } from './dataCodec';
+import {
+  appendCrc16,
+  buildReadRequest,
+  crc16Modbus,
+  parseModbusResponse,
+  planBatchReadChunks,
+  planBatchWriteChunks,
+  verifyCrc16,
+} from './modbusRtu';
+import { MixedStreamSplitter } from './streamSplitter';
+import type { RegisterDef } from '../types/protocol';
+
+describe('aevac-rtx5 default config', () => {
+  it('passes schema validation and contains standard, accu and calibration modes', () => {
+    const res = validateProtocolConfig(defaultJson);
+    expect(res.valid).toBe(true);
+    expect(res.errors).toEqual([]);
+    const modes = new Set(res.config!.registers.map((r) => r.modeTag));
+    expect(modes.has('standard')).toBe(true);
+    expect(modes.has('accu')).toBe(true);
+    expect(modes.has('calibration')).toBe(true);
+    expect(modes.has('common')).toBe(true);
+  });
+});
+
+describe('Modbus RTU CRC & framing', () => {
+  it('computes standard Modbus CRC-16 correctly', () => {
+    const req = buildReadRequest(1, 3, 0x0000, 2);
+    expect(Array.from(req)).toEqual([0x01, 0x03, 0x00, 0x00, 0x00, 0x02, 0xc4, 0x0b]);
+    expect(verifyCrc16(req)).toBe(true);
+    expect(crc16Modbus(new Uint8Array([0x01, 0x03, 0x00, 0x00, 0x00, 0x02]))).toBe(0x0bc4);
+  });
+
+  it('parses exception response with Chinese message', () => {
+    const exFrame = appendCrc16(new Uint8Array([0x01, 0x86, 0x03]));
+    const parsed = parseModbusResponse(exFrame);
+    expect(parsed.ok).toBe(false);
+    expect(parsed.isException).toBe(true);
+    expect(parsed.exceptionCode).toBe(0x03);
+    expect(parsed.exceptionMessage).toContain('03');
+  });
+});
+
+describe('Data codec', () => {
+  it('round-trips float32, ipv4, mac, string, datetime_packed and bitmask', () => {
+    const floatDef: RegisterDef = {
+      id: 'f',
+      name: 'V',
+      group: 'g',
+      address: 65,
+      length: 2,
+      access: 'rw',
+      dataType: 'float32',
+      byteOrder: 'ABCD',
+      unit: 'V',
+    };
+    const fRegs = encodeRegisterValue(floatDef, '220.5');
+    expect(decodeRegisterValue(floatDef, fRegs).editValue).toBe('220.5');
+
+    const ipDef: RegisterDef = {
+      id: 'ip',
+      name: 'IP',
+      group: 'g',
+      address: 40,
+      length: 2,
+      access: 'rw',
+      dataType: 'ipv4',
+    };
+    const ipRegs = encodeRegisterValue(ipDef, '192.168.1.100');
+    expect(decodeRegisterValue(ipDef, ipRegs).displayValue).toBe('192.168.1.100');
+
+    const macDef: RegisterDef = {
+      id: 'mac',
+      name: 'MAC',
+      group: 'g',
+      address: 262,
+      length: 3,
+      access: 'rw',
+      dataType: 'mac',
+    };
+    const macRegs = encodeRegisterValue(macDef, '02:11:22:33:44:55');
+    expect(decodeRegisterValue(macDef, macRegs).displayValue).toBe('02:11:22:33:44:55');
+
+    const strDef: RegisterDef = {
+      id: 's',
+      name: 'SN',
+      group: 'g',
+      address: 10,
+      length: 8,
+      access: 'rw',
+      dataType: 'string',
+    };
+    const strRegs = encodeRegisterValue(strDef, 'AEVAC-01');
+    expect(decodeRegisterValue(strDef, strRegs).editValue).toBe('AEVAC-01');
+
+    const dtDef: RegisterDef = {
+      id: 'dt',
+      name: 'Time',
+      group: 'g',
+      address: 177,
+      length: 3,
+      access: 'rw',
+      dataType: 'datetime_packed',
+    };
+    const dtRegs = encodeRegisterValue(dtDef, '2026-12-03 15:30:45');
+    expect(decodeRegisterValue(dtDef, dtRegs).displayValue).toBe('2026-12-03 15:30:45');
+
+    const bmDef: RegisterDef = {
+      id: 'bm',
+      name: 'Alarm',
+      group: 'g',
+      address: 97,
+      length: 1,
+      access: 'ro',
+      dataType: 'bitmask',
+      bitMap: { '0': '急停', '5': '漏电' },
+    };
+    expect(decodeRegisterValue(bmDef, [0x0021]).displayValue).toContain('急停');
+    expect(decodeRegisterValue(bmDef, [0x0021]).displayValue).toContain('漏电');
+  });
+});
+
+describe('MixedStreamSplitter', () => {
+  it('separates leading and trailing device logs from a valid Modbus RTU response', () => {
+    const frames: Uint8Array[] = [];
+    const logs: Array<{ text: string; source: string }> = [];
+
+    const splitter = new MixedStreamSplitter({
+      onModbusFrame: (f) => frames.push(f),
+      onLogChunk: (b, source) => logs.push({ text: new TextDecoder().decode(b), source }),
+    });
+
+    splitter.setPendingRequest({
+      id: 1,
+      slave: 1,
+      func: 3,
+      startAddress: 0x0041,
+      quantity: 2,
+      txBytes: buildReadRequest(1, 3, 0x0041, 2),
+      sentAt: Date.now(),
+      timeoutMs: 500,
+      summary: 'test',
+    });
+
+    const prefix = new TextEncoder().encode('[I/chg] voltage sampling\r\n');
+    const resp = appendCrc16(new Uint8Array([0x01, 0x03, 0x04, 0x43, 0x5c, 0x80, 0x00]));
+    const suffix = new TextEncoder().encode('[I/chg] done\r\n');
+
+    const stream = new Uint8Array(prefix.length + resp.length + suffix.length);
+    stream.set(prefix, 0);
+    stream.set(resp, prefix.length);
+    stream.set(suffix, prefix.length + resp.length);
+
+    // 模拟分片到达
+    splitter.push(stream.slice(0, 12));
+    splitter.push(stream.slice(12, prefix.length + 4));
+    splitter.push(stream.slice(prefix.length + 4));
+
+    expect(frames.length).toBe(1);
+    expect(Array.from(frames[0])).toEqual(Array.from(resp));
+    expect(logs.map((l) => l.text).join('')).toContain('voltage sampling');
+    expect(logs.map((l) => l.text).join('')).toContain('done');
+  });
+
+  it('routes corrupted/unparsed Modbus bytes to log as parse_fail on timeout', () => {
+    const frames: Uint8Array[] = [];
+    const logs: Array<{ bytes: Uint8Array; source: string }> = [];
+
+    const splitter = new MixedStreamSplitter({
+      onModbusFrame: (f) => frames.push(f),
+      onLogChunk: (bytes, source) => logs.push({ bytes, source }),
+    });
+
+    splitter.setPendingRequest({
+      id: 2,
+      slave: 1,
+      func: 3,
+      startAddress: 0,
+      quantity: 1,
+      txBytes: buildReadRequest(1, 3, 0, 1),
+      sentAt: Date.now(),
+      timeoutMs: 500,
+      summary: 'bad crc',
+    });
+
+    // 故意损坏 CRC
+    splitter.push(new Uint8Array([0x01, 0x03, 0x02, 0x00, 0x06, 0xde, 0xad]));
+    expect(frames.length).toBe(0);
+
+    splitter.flushPendingTimeout();
+    expect(logs.length).toBe(1);
+    expect(logs[0].source).toBe('parse_fail');
+    expect(logs[0].bytes.length).toBe(7);
+  });
+});
+
+describe('Batch read/write planners', () => {
+  it('merges contiguous registers without crossing holes and respects isolatedWrite', () => {
+    const regs: RegisterDef[] = [
+      { id: 'a', name: 'A', group: 'g', address: 0x0202, length: 1, access: 'wo', dataType: 'uint16', isolatedWrite: true },
+      { id: 'b', name: 'B', group: 'g', address: 0x0203, length: 1, access: 'rw', dataType: 'uint16' },
+      { id: 'c', name: 'C', group: 'g', address: 0x0204, length: 1, access: 'rw', dataType: 'uint16' },
+      { id: 'd', name: 'D', group: 'g', address: 0x0206, length: 1, access: 'ro', dataType: 'uint16' },
+    ];
+
+    const readChunks = planBatchReadChunks(regs);
+    expect(readChunks.length).toBe(2);
+    expect(readChunks[0].startAddress).toBe(0x0203);
+    expect(readChunks[0].quantity).toBe(2);
+    expect(readChunks[1].startAddress).toBe(0x0206);
+    expect(readChunks[1].quantity).toBe(1);
+
+    const writeChunks = planBatchWriteChunks([
+      { reg: regs[0], regs: [6] },
+      { reg: regs[1], regs: [2200] },
+      { reg: regs[2], regs: [500] },
+    ]);
+    expect(writeChunks.length).toBe(2);
+    expect(writeChunks[0].startAddress).toBe(0x0202);
+    expect(writeChunks[0].func).toBe(6);
+    expect(writeChunks[1].startAddress).toBe(0x0203);
+    expect(writeChunks[1].func).toBe(16);
+    expect(writeChunks[1].regs).toEqual([2200, 500]);
+  });
+});

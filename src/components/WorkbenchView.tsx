@@ -1,0 +1,509 @@
+import { useMemo, useState } from 'react';
+import {
+  CheckSquare,
+  DownloadCloud,
+  Play,
+  RefreshCw,
+  Square,
+  UploadCloud,
+  Zap,
+} from 'lucide-react';
+import { formatAddressHex } from '../core/modbusRtu';
+import type {
+  AccessMode,
+  ModeTag,
+  ProtocolConfig,
+  RegisterDef,
+  RegisterRuntimeValue,
+} from '../types/protocol';
+
+interface WorkbenchViewProps {
+  config: ProtocolConfig;
+  connected: boolean;
+  values: Record<string, RegisterRuntimeValue>;
+  draftInputs: Record<string, string>;
+  dirtyIds: Set<string>;
+  selectedIds: Set<string>;
+  polling: boolean;
+  pollIntervalMs: number;
+  busy: boolean;
+  onDraftChange: (regId: string, val: string) => void;
+  onToggleSelect: (regId: string) => void;
+  onSelectMany: (regIds: string[], select: boolean) => void;
+  onReadSingle: (reg: RegisterDef) => Promise<void>;
+  onWriteSingle: (reg: RegisterDef, overrideValue?: string) => Promise<void>;
+  onBatchRead: (regs: RegisterDef[]) => Promise<void>;
+  onBatchWriteDirty: (regs: RegisterDef[]) => Promise<void>;
+  onTogglePolling: (targetRegs: RegisterDef[]) => void;
+  onPollIntervalChange: (ms: number) => void;
+  onQuickModeWrite: (address: number, value: number, label: string) => Promise<void>;
+}
+
+const MODE_LABELS: Record<'all' | ModeTag, string> = {
+  all: '全部模式',
+  standard: '常规模式',
+  accu: 'ACCU 模式',
+  calibration: 'RN8209 校表',
+  common: '通用区',
+};
+
+export function WorkbenchView({
+  config,
+  connected,
+  values,
+  draftInputs,
+  dirtyIds,
+  selectedIds,
+  polling,
+  pollIntervalMs,
+  busy,
+  onDraftChange,
+  onToggleSelect,
+  onSelectMany,
+  onReadSingle,
+  onWriteSingle,
+  onBatchRead,
+  onBatchWriteDirty,
+  onTogglePolling,
+  onPollIntervalChange,
+  onQuickModeWrite,
+}: WorkbenchViewProps) {
+  const [modeFilter, setModeFilter] = useState<'all' | ModeTag>('all');
+  const [selectedGroup, setSelectedGroup] = useState<string>('ALL');
+  const [accessFilter, setAccessFilter] = useState<'all' | AccessMode>('all');
+  const [search, setSearch] = useState('');
+
+  const matchesModeFilter = (tag: ModeTag | undefined): boolean => {
+    const resolved = tag ?? 'common';
+    if (modeFilter === 'all') return true;
+    if (modeFilter === 'accu') return resolved === 'accu';
+    if (modeFilter === 'calibration') return resolved === 'calibration';
+    if (modeFilter === 'standard') return resolved !== 'accu' && resolved !== 'calibration';
+    return resolved === modeFilter;
+  };
+
+  const visibleGroups = useMemo(() => {
+    if (modeFilter === 'all') return config.groups;
+    return config.groups.filter((g) => {
+      if (matchesModeFilter(g.modeTag)) return true;
+      return config.registers.some((r) => r.group === g.id && matchesModeFilter(r.modeTag));
+    });
+  }, [config.groups, config.registers, modeFilter]);
+
+  const visibleRegisters = useMemo(() => {
+    const kw = search.trim().toLowerCase();
+    return config.registers.filter((r) => {
+      if (!matchesModeFilter(r.modeTag)) return false;
+      if (selectedGroup !== 'ALL' && r.group !== selectedGroup) return false;
+      if (accessFilter !== 'all' && r.access !== accessFilter) return false;
+      if (!kw) return true;
+      return (
+        r.name.toLowerCase().includes(kw) ||
+        (r.code ?? '').toLowerCase().includes(kw) ||
+        formatAddressHex(r.address).toLowerCase().includes(kw) ||
+        String(r.address).includes(kw) ||
+        (r.description ?? '').toLowerCase().includes(kw)
+      );
+    });
+  }, [config.registers, modeFilter, selectedGroup, accessFilter, search]);
+
+  const selectedVisibleRegs = useMemo(
+    () => visibleRegisters.filter((r) => selectedIds.has(r.id)),
+    [visibleRegisters, selectedIds]
+  );
+
+  const dirtyVisibleRegs = useMemo(
+    () => visibleRegisters.filter((r) => dirtyIds.has(r.id) && r.access !== 'ro'),
+    [visibleRegisters, dirtyIds]
+  );
+
+  const allVisibleSelected =
+    visibleRegisters.length > 0 && visibleRegisters.every((r) => selectedIds.has(r.id));
+
+  const batchReadTargets = selectedVisibleRegs.length > 0 ? selectedVisibleRegs : visibleRegisters;
+  const pollTargets =
+    selectedVisibleRegs.length > 0
+      ? selectedVisibleRegs.filter((r) => r.access !== 'wo')
+      : visibleRegisters.filter((r) => r.access !== 'wo');
+
+  return (
+    <div className="main-content">
+      {/* 左侧边栏：模式筛选 + 分组 + 快捷切换 */}
+      <aside className="sidebar">
+        <div>
+          <div className="sidebar-section-title">模式视图</div>
+          <div className="mode-pills">
+            {(['all', 'standard', 'accu', 'calibration'] as const).map((m) => (
+              <button
+                key={m}
+                className={`mode-pill ${modeFilter === m ? 'active' : ''}`}
+                onClick={() => {
+                  setModeFilter(m);
+                  setSelectedGroup('ALL');
+                }}
+              >
+                {MODE_LABELS[m]}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div>
+          <div className="sidebar-section-title">寄存器分组</div>
+          <div className="group-list">
+            <button
+              className={`group-item ${selectedGroup === 'ALL' ? 'active' : ''}`}
+              onClick={() => setSelectedGroup('ALL')}
+            >
+              <span>全部可见寄存器</span>
+              <span className="val-hex">{visibleRegisters.length}</span>
+            </button>
+            {visibleGroups.map((g) => {
+              const count = config.registers.filter(
+                (r) => r.group === g.id && matchesModeFilter(r.modeTag)
+              ).length;
+              return (
+                <button
+                  key={g.id}
+                  className={`group-item ${selectedGroup === g.id ? 'active' : ''}`}
+                  onClick={() => setSelectedGroup(g.id)}
+                  title={g.description}
+                >
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {g.name}
+                  </span>
+                  <span className="val-hex">{count}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="quick-card">
+          <div className="sidebar-section-title" style={{ marginBottom: 0 }}>
+            模式与校表快捷指令
+          </div>
+          <div style={{ fontSize: 11, color: 'var(--text-dim)' }}>ACCU 映射切换 (P108 / 0x006B)</div>
+          <div className="quick-btn-row">
+            <button
+              className="btn btn-xs"
+              disabled={!connected || busy}
+              onClick={() => {
+                setModeFilter('standard');
+                setSelectedGroup('ALL');
+                void onQuickModeWrite(107, 0, '切换常规模式 (P108=0)');
+              }}
+            >
+              常规模式 (0)
+            </button>
+            <button
+              className="btn btn-xs"
+              disabled={!connected || busy}
+              onClick={() => {
+                setModeFilter('accu');
+                setSelectedGroup('ALL');
+                void onQuickModeWrite(107, 1, '切换 ACCU 模式 (P108=1)');
+              }}
+            >
+              ACCU (1)
+            </button>
+          </div>
+
+          <div style={{ fontSize: 11, color: 'var(--text-dim)', marginTop: 4 }}>
+            RN8209C 校表 (0x0202，需常规模式)
+          </div>
+          <div className="quick-btn-row">
+            <button
+              className="btn btn-xs btn-success"
+              disabled={!connected || busy}
+              onClick={() => {
+                setModeFilter('calibration');
+                setSelectedGroup('rn8209_cal');
+                void onQuickModeWrite(0x0202, 6, '开始校表 (CMD_PREPARE=6)');
+              }}
+            >
+              开始校表 (6)
+            </button>
+            <button
+              className="btn btn-xs btn-warning"
+              disabled={!connected || busy}
+              onClick={() => void onQuickModeWrite(0x0202, 7, '结束校表 (CMD_FINISH=7)')}
+            >
+              结束校表 (7)
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* 右侧主区域 */}
+      <div className="work-area">
+        <div className="toolbar">
+          <div className="toolbar-group">
+            <input
+              className="input input-sm"
+              style={{ width: 200 }}
+              placeholder="搜索名称 / 编号 / 地址 (如 0x0200)..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            <select
+              className="select select-sm"
+              value={accessFilter}
+              onChange={(e) => setAccessFilter(e.target.value as 'all' | AccessMode)}
+            >
+              <option value="all">全部权限</option>
+              <option value="rw">读写 (RW)</option>
+              <option value="ro">只读 (RO)</option>
+              <option value="wo">只写 (WO)</option>
+            </select>
+          </div>
+
+          <div className="toolbar-group">
+            <button
+              className="btn btn-primary"
+              disabled={!connected || busy || batchReadTargets.length === 0}
+              onClick={() => void onBatchRead(batchReadTargets)}
+              title="按相邻地址自动合并 0x03 批量读取"
+            >
+              <DownloadCloud size={14} />
+              批量读取 ({selectedVisibleRegs.length > 0 ? `已选 ${selectedVisibleRegs.length}` : '当前全部'})
+            </button>
+
+            <button
+              className="btn btn-warning"
+              disabled={!connected || busy || dirtyVisibleRegs.length === 0}
+              onClick={() => void onBatchWriteDirty(dirtyVisibleRegs)}
+              title="将已修改的寄存器合并为 0x10 / 0x06 批量写入"
+            >
+              <UploadCloud size={14} />
+              批量写入 ({dirtyVisibleRegs.length})
+            </button>
+
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <input
+                type="number"
+                min={200}
+                max={60000}
+                step={200}
+                className="input input-sm mono"
+                style={{ width: 70 }}
+                value={pollIntervalMs}
+                disabled={polling}
+                onChange={(e) => onPollIntervalChange(Math.max(200, Number(e.target.value) || 1000))}
+                title="轮询周期 (ms)"
+              />
+              <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>ms</span>
+              <button
+                className={`btn ${polling ? 'btn-danger' : 'btn-success'}`}
+                disabled={!connected || (!polling && pollTargets.length === 0)}
+                onClick={() => onTogglePolling(pollTargets)}
+              >
+                {polling ? <Square size={13} /> : <Play size={13} />}
+                {polling ? '停止轮询' : '定时轮询'}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="table-scroll">
+          <table className="reg-table">
+            <thead>
+              <tr>
+                <th style={{ width: 32 }}>
+                  <input
+                    type="checkbox"
+                    checked={allVisibleSelected}
+                    onChange={(e) =>
+                      onSelectMany(
+                        visibleRegisters.map((r) => r.id),
+                        e.target.checked
+                      )
+                    }
+                    title="全选/取消全选当前列表（用于指定批量读取或轮询对象）"
+                  />
+                </th>
+                <th style={{ minWidth: 190 }}>寄存器名称</th>
+                <th style={{ width: 112 }}>地址 / 长度</th>
+                <th style={{ width: 80 }}>指令</th>
+                <th style={{ width: 98 }}>数据类型</th>
+                <th style={{ width: 58 }}>权限</th>
+                <th style={{ minWidth: 185 }}>当前读取值</th>
+                <th style={{ minWidth: 210 }}>写入值 / 触发</th>
+                <th style={{ width: 108 }}>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visibleRegisters.map((reg) => {
+                const rt = values[reg.id];
+                const isDirty = dirtyIds.has(reg.id);
+                const draft = draftInputs[reg.id] ?? rt?.editValue ?? '';
+                const canRead = reg.access !== 'wo';
+                const canWrite = reg.access !== 'ro';
+                const readFc = reg.readFunc ?? 3;
+                const writeFc = reg.writeFunc ?? (reg.length > 1 ? 16 : 6);
+
+                return (
+                  <tr key={reg.id} className={isDirty ? 'dirty-row' : undefined}>
+                    <td>
+                      <input
+                        type="checkbox"
+                        checked={selectedIds.has(reg.id)}
+                        onChange={() => onToggleSelect(reg.id)}
+                      />
+                    </td>
+                    <td>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        {reg.code && <span className="val-hex">{reg.code}</span>}
+                        <span className="reg-name">{reg.name}</span>
+                        {reg.modeTag && reg.modeTag !== 'common' && (
+                          <span className="badge badge-mode">{reg.modeTag}</span>
+                        )}
+                      </div>
+                      {reg.description && <div className="reg-desc">{reg.description}</div>}
+                    </td>
+                    <td className="mono">
+                      <div>{formatAddressHex(reg.address)}</div>
+                      <div className="val-hex">
+                        Dec {reg.address} · {reg.length} reg
+                      </div>
+                    </td>
+                    <td className="mono" style={{ fontSize: 11.5 }}>
+                      {canRead && <div>R: 0x{readFc.toString(16).padStart(2, '0').toUpperCase()}</div>}
+                      {canWrite && <div>W: 0x{writeFc.toString(16).padStart(2, '0').toUpperCase()}</div>}
+                    </td>
+                    <td className="mono" style={{ fontSize: 11.5 }}>
+                      <div>{reg.dataType}</div>
+                      {(reg.scale || reg.unit) && (
+                        <div className="val-hex">
+                          {reg.scale ? `×${reg.scale}` : ''} {reg.unit ?? ''}
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      <span
+                        className={`badge ${
+                          reg.access === 'ro'
+                            ? 'badge-ro'
+                            : reg.access === 'wo'
+                              ? 'badge-wo'
+                              : 'badge-rw'
+                        }`}
+                      >
+                        {reg.access.toUpperCase()}
+                      </span>
+                    </td>
+                    <td>
+                      {rt?.error ? (
+                        <div className="val-err">{rt.error}</div>
+                      ) : rt ? (
+                        <>
+                          <div className="val-display">{rt.displayValue}</div>
+                          <div className="val-hex">{rt.rawHex}</div>
+                        </>
+                      ) : (
+                        <span style={{ color: 'var(--text-dim)' }}>—</span>
+                      )}
+                    </td>
+                    <td>
+                      {!canWrite ? (
+                        <span style={{ color: 'var(--text-dim)', fontSize: 11.5 }}>只读</span>
+                      ) : reg.dataType === 'trigger' ? (
+                        <button
+                          className={`btn btn-xs ${reg.dangerous ? 'btn-danger' : 'btn-warning'}`}
+                          disabled={!connected || busy}
+                          onClick={() => {
+                            if (
+                              reg.dangerous &&
+                              !window.confirm(`确认执行高风险指令“${reg.name}” (写入 0x${(reg.triggerValue ?? 0xff00).toString(16).toUpperCase()})？`)
+                            ) {
+                              return;
+                            }
+                            void onWriteSingle(reg, String(reg.triggerValue ?? 0xff00));
+                          }}
+                        >
+                          <Zap size={12} />
+                          触发 (0x{(reg.triggerValue ?? 0xff00).toString(16).toUpperCase()})
+                        </button>
+                      ) : reg.enumMap && Object.keys(reg.enumMap).length > 0 ? (
+                        <select
+                          className="select select-sm"
+                          style={{ width: '100%', maxWidth: 210 }}
+                          value={draft}
+                          onChange={(e) => onDraftChange(reg.id, e.target.value)}
+                        >
+                          <option value="">-- 选择枚举值 --</option>
+                          {Object.entries(reg.enumMap).map(([k, label]) => (
+                            <option key={k} value={k}>
+                              {k}: {label}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          className="input input-sm mono"
+                          style={{ width: '100%', maxWidth: 210 }}
+                          placeholder={
+                            reg.dataType === 'ipv4'
+                              ? '192.168.1.100'
+                              : reg.dataType === 'mac'
+                                ? '02:11:22:33:44:55'
+                                : reg.dataType === 'datetime_packed'
+                                  ? '2026-12-03 15:30:00'
+                                  : `输入 ${reg.dataType}`
+                          }
+                          value={draft}
+                          onChange={(e) => onDraftChange(reg.id, e.target.value)}
+                        />
+                      )}
+                    </td>
+                    <td>
+                      <div style={{ display: 'flex', gap: 4 }}>
+                        {canRead && (
+                          <button
+                            className="btn btn-xs"
+                            disabled={!connected || busy}
+                            onClick={() => void onReadSingle(reg)}
+                            title="读取该寄存器"
+                          >
+                            <RefreshCw size={12} />
+                            读
+                          </button>
+                        )}
+                        {canWrite && reg.dataType !== 'trigger' && (
+                          <button
+                            className={`btn btn-xs ${isDirty ? 'btn-warning' : 'btn-primary'}`}
+                            disabled={!connected || busy || draft.trim() === ''}
+                            onClick={() => {
+                              if (
+                                reg.dangerous &&
+                                !window.confirm(`确认向“${reg.name}”写入值 "${draft}"？`)
+                              ) {
+                                return;
+                              }
+                              void onWriteSingle(reg);
+                            }}
+                            title="写入该寄存器"
+                          >
+                            <CheckSquare size={12} />
+                            写
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+              {visibleRegisters.length === 0 && (
+                <tr>
+                  <td colSpan={9} style={{ textAlign: 'center', padding: 28, color: 'var(--text-dim)' }}>
+                    当前筛选条件下无匹配寄存器。
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}

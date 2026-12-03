@@ -1,0 +1,636 @@
+import type { ModbusFunctionCode } from '../types/protocol';
+import type {
+  LogEntry,
+  ModbusPacketEntry,
+  PendingModbusRequest,
+  SerialConnectionState,
+  WebSerialPort,
+} from '../types/serial';
+import {
+  appendCrc16,
+  buildReadRequest,
+  buildWriteMultipleRegistersRequest,
+  buildWriteSingleRequest,
+  parseModbusResponse,
+  type ParsedModbusResponse,
+} from './modbusRtu';
+import { MixedStreamSplitter } from './streamSplitter';
+
+export interface SerialManagerListeners {
+  onStateChange: (state: SerialConnectionState) => void;
+  onLog: (entry: LogEntry) => void;
+  onPacket: (entry: ModbusPacketEntry) => void;
+}
+
+interface QueuedTransaction {
+  req: PendingModbusRequest;
+  resolve: (res: ParsedModbusResponse) => void;
+  reject: (err: Error) => void;
+}
+
+export class SerialModbusManager {
+  private port: WebSerialPort | null = null;
+  private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  private writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
+  private readLoopRunning = false;
+  private mockLogTimer: ReturnType<typeof setInterval> | null = null;
+  private mockRegs = new Map<number, number>();
+  private mockAccuMode = 0;
+
+  private seqId = 1;
+  private queue: QueuedTransaction[] = [];
+  private activeTx: QueuedTransaction | null = null;
+  private activeTimer: ReturnType<typeof setTimeout> | null = null;
+
+  private readonly splitter: MixedStreamSplitter;
+  private readonly listeners: SerialManagerListeners;
+
+  private state: SerialConnectionState = {
+    connected: false,
+    mode: 'webserial',
+    portLabel: '未连接',
+    baudRate: 115200,
+    dataBits: 8,
+    stopBits: 1,
+    parity: 'none',
+    timeoutMs: 600,
+    frameGapMs: 30,
+  };
+
+  constructor(listeners: SerialManagerListeners) {
+    this.listeners = listeners;
+    this.splitter = new MixedStreamSplitter(
+      {
+        onModbusFrame: (frame, req) => this.handleMatchedModbusFrame(frame, req),
+        onLogChunk: (bytes, source) => this.handleLogChunk(bytes, source),
+      },
+      this.state.frameGapMs
+    );
+    this.initMockMemory();
+  }
+
+  getState(): SerialConnectionState {
+    return { ...this.state };
+  }
+
+  updateSerialParams(partial: Partial<SerialConnectionState>): void {
+    this.state = { ...this.state, ...partial };
+    if (partial.frameGapMs !== undefined) {
+      this.splitter.setFrameGapMs(partial.frameGapMs);
+    }
+    this.emitState();
+  }
+
+  static isWebSerialSupported(): boolean {
+    return typeof navigator !== 'undefined' && typeof navigator.serial !== 'undefined';
+  }
+
+  async connectWebSerial(): Promise<void> {
+    if (!SerialModbusManager.isWebSerialSupported()) {
+      throw new Error('当前浏览器不支持 Web Serial API，请使用 Chrome / Edge 桌面端打开，或开启“模拟设备”体验。');
+    }
+    await this.disconnect();
+
+    const port = await navigator.serial!.requestPort();
+    await port.open({
+      baudRate: this.state.baudRate,
+      dataBits: this.state.dataBits,
+      stopBits: this.state.stopBits,
+      parity: this.state.parity,
+    });
+
+    this.port = port;
+    this.writer = port.writable ? port.writable.getWriter() : null;
+    const info = port.getInfo();
+    const vidPid =
+      info.usbVendorId !== undefined
+        ? `USB ${info.usbVendorId.toString(16).padStart(4, '0')}:${(info.usbProductId ?? 0)
+            .toString(16)
+            .padStart(4, '0')}`
+        : 'WebSerial 串口';
+
+    this.state = {
+      ...this.state,
+      connected: true,
+      mode: 'webserial',
+      portLabel: vidPid,
+    };
+    this.emitState();
+    this.emitSystemLog(`已连接串口 (${vidPid}, ${this.state.baudRate} ${this.state.dataBits}${this.state.parity[0].toUpperCase()}${this.state.stopBits})`);
+    void this.startReadLoop();
+  }
+
+  async connectMock(): Promise<void> {
+    await this.disconnect();
+    this.state = {
+      ...this.state,
+      connected: true,
+      mode: 'mock',
+      portLabel: 'Mock 虚拟充电桩 (混合日志)',
+    };
+    this.emitState();
+    this.emitSystemLog('已连接 Mock 虚拟充电桩（会周期性混入带 ANSI 颜色的设备日志，用于验证帧分离）');
+
+    const encoder = new TextEncoder();
+    let tick = 0;
+    this.mockLogTimer = setInterval(() => {
+      if (!this.state.connected || this.state.mode !== 'mock') return;
+      tick++;
+      const sampleLogs = [
+        `\x1b[32m[I/chg]\x1b[0m CP=11.98V state=IDLE accu_mode=${this.mockAccuMode} tick=${tick}\r\n`,
+        `\x1b[36m[D/meter]\x1b[0m U=220.4V I=0.00A P=0.0W E=12.34kWh\r\n`,
+        `\x1b[33m[W/dtu]\x1b[0m RSSI=24 net=ONLINE server=192.168.1.100:8080\r\n`,
+      ];
+      const msg = sampleLogs[tick % sampleLogs.length];
+      this.splitter.push(encoder.encode(msg));
+    }, 2600);
+  }
+
+  async disconnect(): Promise<void> {
+    this.readLoopRunning = false;
+    if (this.mockLogTimer !== null) {
+      clearInterval(this.mockLogTimer);
+      this.mockLogTimer = null;
+    }
+
+    this.rejectAllPending('串口已断开');
+    this.splitter.reset();
+
+    if (this.reader) {
+      try {
+        await this.reader.cancel();
+      } catch {
+        // ignore
+      }
+      try {
+        this.reader.releaseLock();
+      } catch {
+        // ignore
+      }
+      this.reader = null;
+    }
+
+    if (this.writer) {
+      try {
+        this.writer.releaseLock();
+      } catch {
+        // ignore
+      }
+      this.writer = null;
+    }
+
+    if (this.port) {
+      try {
+        await this.port.close();
+      } catch {
+        // ignore
+      }
+      this.port = null;
+    }
+
+    if (this.state.connected) {
+      this.state = {
+        ...this.state,
+        connected: false,
+        portLabel: '未连接',
+      };
+      this.emitState();
+      this.emitSystemLog('串口已断开');
+    }
+  }
+
+  async readRegisters(
+    slave: number,
+    func: ModbusFunctionCode,
+    startAddress: number,
+    quantity: number,
+    summary?: string
+  ): Promise<ParsedModbusResponse> {
+    const txBytes = buildReadRequest(slave, func, startAddress, quantity);
+    return this.enqueueRequest({
+      id: this.seqId++,
+      slave,
+      func,
+      startAddress,
+      quantity,
+      txBytes,
+      sentAt: 0,
+      timeoutMs: this.state.timeoutMs,
+      summary:
+        summary ??
+        `读 FC0${func} @ 0x${startAddress.toString(16).padStart(4, '0').toUpperCase()} × ${quantity}`,
+    });
+  }
+
+  async writeSingle(
+    slave: number,
+    func: ModbusFunctionCode,
+    address: number,
+    value: number,
+    summary?: string
+  ): Promise<ParsedModbusResponse> {
+    const txBytes = buildWriteSingleRequest(slave, func, address, value);
+    return this.enqueueRequest({
+      id: this.seqId++,
+      slave,
+      func,
+      startAddress: address,
+      quantity: 1,
+      txBytes,
+      sentAt: 0,
+      timeoutMs: this.state.timeoutMs,
+      summary:
+        summary ??
+        `写 FC0${func} @ 0x${address.toString(16).padStart(4, '0').toUpperCase()} = 0x${value
+          .toString(16)
+          .padStart(4, '0')
+          .toUpperCase()}`,
+    });
+  }
+
+  async writeMultiple(
+    slave: number,
+    startAddress: number,
+    regs: number[],
+    summary?: string
+  ): Promise<ParsedModbusResponse> {
+    const txBytes = buildWriteMultipleRegistersRequest(slave, startAddress, regs);
+    return this.enqueueRequest({
+      id: this.seqId++,
+      slave,
+      func: 16,
+      startAddress,
+      quantity: regs.length,
+      txBytes,
+      sentAt: 0,
+      timeoutMs: this.state.timeoutMs,
+      summary:
+        summary ??
+        `写 FC10 @ 0x${startAddress.toString(16).padStart(4, '0').toUpperCase()} × ${regs.length}`,
+    });
+  }
+
+  async sendRawText(text: string): Promise<void> {
+    if (!this.state.connected) throw new Error('串口未连接');
+    const bytes = new TextEncoder().encode(text);
+    if (this.state.mode === 'mock') {
+      this.splitter.push(new TextEncoder().encode(`\x1b[35m[MOCK-ECHO]\x1b[0m ${text}`));
+      return;
+    }
+    if (!this.writer) throw new Error('串口不可写');
+    await this.writer.write(bytes);
+  }
+
+  private enqueueRequest(req: PendingModbusRequest): Promise<ParsedModbusResponse> {
+    if (!this.state.connected) {
+      return Promise.reject(new Error('串口未连接'));
+    }
+    return new Promise<ParsedModbusResponse>((resolve, reject) => {
+      this.queue.push({ req, resolve, reject });
+      void this.pumpQueue();
+    });
+  }
+
+  private async pumpQueue(): Promise<void> {
+    if (this.activeTx || this.queue.length === 0) return;
+
+    const next = this.queue.shift()!;
+    this.activeTx = next;
+    next.req.sentAt = Date.now();
+
+    this.listeners.onPacket({
+      id: this.seqId++,
+      timestamp: next.req.sentAt,
+      direction: 'TX',
+      slave: next.req.slave,
+      func: next.req.func,
+      summary: next.req.summary,
+      rawBytes: next.req.txBytes,
+    });
+
+    // 广播地址 0x00 无响应
+    if (next.req.slave === 0) {
+      try {
+        await this.writeBytes(next.req.txBytes);
+        this.activeTx = null;
+        next.resolve({
+          ok: true,
+          slave: 0,
+          func: next.req.func,
+          isException: false,
+          raw: new Uint8Array(0),
+        });
+      } catch (e) {
+        this.activeTx = null;
+        next.reject(e instanceof Error ? e : new Error(String(e)));
+      }
+      void this.pumpQueue();
+      return;
+    }
+
+    this.splitter.setPendingRequest(next.req);
+    this.activeTimer = setTimeout(() => {
+      if (this.activeTx !== next) return;
+      this.activeTimer = null;
+      this.activeTx = null;
+      this.splitter.flushPendingTimeout();
+      this.listeners.onPacket({
+        id: this.seqId++,
+        timestamp: Date.now(),
+        direction: 'ERR',
+        slave: next.req.slave,
+        func: next.req.func,
+        summary: `响应超时 (${next.req.timeoutMs}ms): ${next.req.summary}`,
+        rawBytes: new Uint8Array(0),
+        durationMs: Date.now() - next.req.sentAt,
+        isError: true,
+      });
+      next.reject(new Error(`Modbus 响应超时 (${next.req.timeoutMs}ms)`));
+      void this.pumpQueue();
+    }, next.req.timeoutMs);
+
+    try {
+      await this.writeBytes(next.req.txBytes);
+    } catch (e) {
+      if (this.activeTimer) clearTimeout(this.activeTimer);
+      this.activeTimer = null;
+      this.activeTx = null;
+      this.splitter.setPendingRequest(null);
+      next.reject(e instanceof Error ? e : new Error(String(e)));
+      void this.pumpQueue();
+    }
+  }
+
+  private async writeBytes(bytes: Uint8Array): Promise<void> {
+    if (this.state.mode === 'mock') {
+      this.handleMockTx(bytes);
+      return;
+    }
+    if (!this.writer) throw new Error('串口写通道不可用');
+    await this.writer.write(bytes);
+  }
+
+  private async startReadLoop(): Promise<void> {
+    if (!this.port?.readable) return;
+    this.readLoopRunning = true;
+    this.reader = this.port.readable.getReader();
+
+    try {
+      while (this.readLoopRunning) {
+        const { value, done } = await this.reader.read();
+        if (done) break;
+        if (value && value.length > 0) {
+          this.splitter.push(value);
+        }
+      }
+    } catch (err) {
+      if (this.readLoopRunning) {
+        this.emitSystemLog(`串口读取异常: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    } finally {
+      if (this.readLoopRunning) {
+        await this.disconnect();
+      }
+    }
+  }
+
+  private handleMatchedModbusFrame(frame: Uint8Array, req: PendingModbusRequest): void {
+    if (!this.activeTx || this.activeTx.req.id !== req.id) return;
+    const tx = this.activeTx;
+    if (this.activeTimer) {
+      clearTimeout(this.activeTimer);
+      this.activeTimer = null;
+    }
+    this.activeTx = null;
+
+    const parsed = parseModbusResponse(frame);
+    const durationMs = Date.now() - req.sentAt;
+
+    this.listeners.onPacket({
+      id: this.seqId++,
+      timestamp: Date.now(),
+      direction: parsed.ok ? 'RX' : 'ERR',
+      slave: parsed.slave,
+      func: parsed.func,
+      summary: parsed.ok
+        ? `成功 (${req.summary})`
+        : parsed.exceptionMessage ?? '解析失败',
+      rawBytes: frame,
+      durationMs,
+      isError: !parsed.ok,
+    });
+
+    if (parsed.ok) {
+      tx.resolve(parsed);
+    } else {
+      tx.reject(new Error(parsed.exceptionMessage ?? 'Modbus 异常响应'));
+    }
+
+    void this.pumpQueue();
+  }
+
+  private handleLogChunk(bytes: Uint8Array, source: 'device' | 'parse_fail'): void {
+    const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+    this.listeners.onLog({
+      id: this.seqId++,
+      timestamp: Date.now(),
+      source,
+      text,
+      rawBytes: bytes,
+    });
+  }
+
+  private emitSystemLog(text: string): void {
+    const bytes = new TextEncoder().encode(text);
+    this.listeners.onLog({
+      id: this.seqId++,
+      timestamp: Date.now(),
+      source: 'system',
+      text,
+      rawBytes: bytes,
+    });
+  }
+
+  private emitState(): void {
+    this.listeners.onStateChange(this.getState());
+  }
+
+  private rejectAllPending(reason: string): void {
+    if (this.activeTimer) {
+      clearTimeout(this.activeTimer);
+      this.activeTimer = null;
+    }
+    if (this.activeTx) {
+      this.activeTx.reject(new Error(reason));
+      this.activeTx = null;
+    }
+    while (this.queue.length > 0) {
+      this.queue.shift()!.reject(new Error(reason));
+    }
+  }
+
+  /* ========== Mock 虚拟充电桩内存与响应仿真 ========== */
+  private initMockMemory(): void {
+    const putU32 = (addr: number, val: number) => {
+      this.mockRegs.set(addr, (val >>> 16) & 0xffff);
+      this.mockRegs.set(addr + 1, val & 0xffff);
+    };
+    const putFloat = (addr: number, val: number) => {
+      const buf = new ArrayBuffer(4);
+      new DataView(buf).setFloat32(0, val, false);
+      const u = new DataView(buf).getUint32(0, false);
+      putU32(addr, u);
+    };
+    const putStr = (addr: number, len: number, str: string) => {
+      const bytes = new TextEncoder().encode(str);
+      for (let i = 0; i < len; i++) {
+        const hi = bytes[i * 2] ?? 0;
+        const lo = bytes[i * 2 + 1] ?? 0;
+        this.mockRegs.set(addr + i, (hi << 8) | lo);
+      }
+    };
+
+    // 基础参数 (常规)
+    this.mockRegs.set(0, 6);
+    this.mockRegs.set(3, 115200 & 0xffff);
+    putU32(6, 123456);
+    putU32(8, 888888);
+    putStr(10, 16, 'AEVAC-F425-0001');
+    putU32(26, 2);
+
+    // 额定参数 & 服务器
+    putU32(28, 7000);
+    putU32(30, 32);
+    putU32(32, 1);
+    this.mockRegs.set(40, (192 << 8) | 168);
+    this.mockRegs.set(41, (1 << 8) | 100);
+    this.mockRegs.set(42, 8080);
+
+    // 网络与计量
+    this.mockRegs.set(55, 25);
+    this.mockRegs.set(56, 2);
+    this.mockRegs.set(57, 2);
+    putFloat(65, 220.5);
+    putFloat(67, 15.82);
+    putFloat(69, 50.0);
+    putFloat(71, 3488.3);
+    this.mockRegs.set(79, 1256); // 12.56 kWh
+
+    // 诊断与版本
+    this.mockRegs.set(92, 2103); // v2.1.0.3
+    this.mockRegs.set(97, 0x0000); // 无故障
+    putFloat(98, 12.01);
+    putFloat(100, 220.4);
+
+    // 控制与时间
+    this.mockRegs.set(104, 1001);
+    this.mockRegs.set(105, 0);
+    this.mockRegs.set(107, 0); // accu_mode = 0
+    this.mockRegs.set(177, (26 << 8) | 12);
+    this.mockRegs.set(178, (3 << 8) | 15);
+    this.mockRegs.set(179, (45 << 8) | 20);
+    this.mockRegs.set(180, 533); // 53.3%
+    this.mockRegs.set(181, 42);
+    this.mockRegs.set(182, 0);
+    this.mockRegs.set(183, 9999);
+
+    // 域名与以太网
+    this.mockRegs.set(187, 0);
+    putStr(188, 32, 'ev.example.com');
+    this.mockRegs.set(256, (192 << 8) | 168);
+    this.mockRegs.set(257, (1 << 8) | 88);
+    this.mockRegs.set(258, (192 << 8) | 168);
+    this.mockRegs.set(259, (1 << 8) | 1);
+    this.mockRegs.set(260, (255 << 8) | 255);
+    this.mockRegs.set(261, (255 << 8) | 0);
+    this.mockRegs.set(262, 0x0211);
+    this.mockRegs.set(263, 0x2233);
+    this.mockRegs.set(264, 0x4455);
+    this.mockRegs.set(265, 1);
+
+    // RN8209C 校表区 (0x0200-0x021F)
+    this.mockRegs.set(0x0200, 0); // IDLE
+    this.mockRegs.set(0x0201, 0); // ERR_NONE
+    this.mockRegs.set(0x0203, 2200);
+    this.mockRegs.set(0x0204, 500);
+    this.mockRegs.set(0x0205, 50000);
+    this.mockRegs.set(0x0206, 16510);
+    this.mockRegs.set(0x0207, 1000);
+    this.mockRegs.set(0x020a, 2204);
+    this.mockRegs.set(0x020b, 501);
+    putU32(0x020c, 1104);
+    this.mockRegs.set(0x020e, 120);
+    this.mockRegs.set(0x021a, 1);
+    this.mockRegs.set(0x021b, 1);
+    putFloat(0x021c, 0.0001245);
+    putFloat(0x021e, 0.0000432);
+  }
+
+  private handleMockTx(txBytes: Uint8Array): void {
+    const slave = txBytes[0];
+    const func = txBytes[1];
+    const addr = (txBytes[2] << 8) | txBytes[3];
+
+    setTimeout(() => {
+      if (!this.state.connected || this.state.mode !== 'mock') return;
+
+      let resp: Uint8Array;
+      if (func === 0x03 || func === 0x04) {
+        const qty = (txBytes[4] << 8) | txBytes[5];
+        const payload = new Uint8Array(3 + qty * 2);
+        payload[0] = slave;
+        payload[1] = func;
+        payload[2] = qty * 2;
+        for (let i = 0; i < qty; i++) {
+          let val = this.mockRegs.get(addr + i) ?? 0;
+          // 模拟 ACCU 模式下 0x0000–0x0017 映射变化
+          if (this.mockAccuMode === 1 && addr + i === 0) val = 1;
+          if (this.mockAccuMode === 1 && addr + i === 13) val = 70;
+          if (this.mockAccuMode === 1 && addr + i === 14) val = 2;
+          if (this.mockAccuMode === 1 && addr + i === 15) val = 2205;
+          if (this.mockAccuMode === 1 && addr + i === 23) val = slave;
+          payload[3 + i * 2] = (val >>> 8) & 0xff;
+          payload[3 + i * 2 + 1] = val & 0xff;
+        }
+        resp = appendCrc16(payload);
+      } else if (func === 0x06) {
+        const val = (txBytes[4] << 8) | txBytes[5];
+        if (addr === 107) {
+          this.mockAccuMode = val === 1 ? 1 : 0;
+          this.mockRegs.set(107, this.mockAccuMode);
+        } else if (addr === 0x0202) {
+          if (this.mockAccuMode !== 0) {
+            resp = appendCrc16(new Uint8Array([slave, func | 0x80, 0x03]));
+            this.splitter.push(resp);
+            return;
+          }
+          this.mockRegs.set(0x0200, 3); // DONE
+          this.mockRegs.set(0x0201, 0);
+        } else {
+          this.mockRegs.set(addr, val);
+        }
+        resp = appendCrc16(txBytes.slice(0, 6));
+      } else if (func === 0x10) {
+        const qty = (txBytes[4] << 8) | txBytes[5];
+        for (let i = 0; i < qty; i++) {
+          const val = (txBytes[7 + i * 2] << 8) | txBytes[7 + i * 2 + 1];
+          this.mockRegs.set(addr + i, val);
+        }
+        resp = appendCrc16(txBytes.slice(0, 6));
+      } else {
+        resp = appendCrc16(new Uint8Array([slave, func | 0x80, 0x01]));
+      }
+
+      // 故意在部分响应前拼一段设备日志，演示并实时检验混合字节流分离能力
+      const prefixLog = new TextEncoder().encode(
+        `\x1b[90m[D/rx]\x1b[0m modbus req fc=0x${func.toString(16).padStart(2, '0')} addr=0x${addr
+          .toString(16)
+          .padStart(4, '0')}\r\n`
+      );
+      const combined = new Uint8Array(prefixLog.length + resp.length);
+      combined.set(prefixLog, 0);
+      combined.set(resp, prefixLog.length);
+      this.splitter.push(combined);
+    }, 35);
+  }
+}

@@ -1,0 +1,161 @@
+import { Activity, Cpu, Plug, PlugZap, Settings2, Terminal } from 'lucide-react';
+import type { SerialConnectionState } from '../types/serial';
+
+export type ActiveTab = 'workbench' | 'config' | 'logs';
+
+interface TopBarProps {
+  activeTab: ActiveTab;
+  onTabChange: (tab: ActiveTab) => void;
+  serialState: SerialConnectionState;
+  slaveAddress: number;
+  onSlaveAddressChange: (addr: number) => void;
+  onSerialParamChange: (partial: Partial<SerialConnectionState>) => void;
+  onConnectSerial: () => void;
+  onConnectMock: () => void;
+  onDisconnect: () => void;
+  parseFailCount: number;
+  protocolName: string;
+}
+
+const BAUD_RATES = [4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
+
+export function TopBar({
+  activeTab,
+  onTabChange,
+  serialState,
+  slaveAddress,
+  onSlaveAddressChange,
+  onSerialParamChange,
+  onConnectSerial,
+  onConnectMock,
+  onDisconnect,
+  parseFailCount,
+  protocolName,
+}: TopBarProps) {
+  const dotClass = !serialState.connected
+    ? 'brand-dot'
+    : serialState.mode === 'mock'
+      ? 'brand-dot mock'
+      : 'brand-dot online';
+
+  return (
+    <header className="topbar">
+      <div className="topbar-left">
+        <div className="brand" title={protocolName}>
+          <span className={dotClass} />
+          <Cpu size={16} />
+          <span>Modbus RTU 工作台</span>
+        </div>
+
+        <nav className="nav-tabs">
+          <button
+            className={`nav-tab ${activeTab === 'workbench' ? 'active' : ''}`}
+            onClick={() => onTabChange('workbench')}
+          >
+            <Activity size={14} />
+            工作台
+          </button>
+          <button
+            className={`nav-tab ${activeTab === 'config' ? 'active' : ''}`}
+            onClick={() => onTabChange('config')}
+          >
+            <Settings2 size={14} />
+            协议配置
+          </button>
+          <button
+            className={`nav-tab ${activeTab === 'logs' ? 'active' : ''}`}
+            onClick={() => onTabChange('logs')}
+          >
+            <Terminal size={14} />
+            串口日志与报文
+            {parseFailCount > 0 && <span className="badge-count">{parseFailCount}</span>}
+          </button>
+        </nav>
+      </div>
+
+      <div className="topbar-right">
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: 'var(--text-muted)' }}>
+          从机
+          <input
+            type="number"
+            min={0}
+            max={255}
+            className="input input-sm mono"
+            style={{ width: 58 }}
+            value={slaveAddress}
+            onChange={(e) => {
+              const v = Number(e.target.value);
+              if (!Number.isNaN(v) && v >= 0 && v <= 255) onSlaveAddressChange(v);
+            }}
+            title="从机地址 (1-247，0=广播，255=通配)"
+          />
+        </label>
+
+        <select
+          className="select select-sm mono"
+          disabled={serialState.connected}
+          value={serialState.baudRate}
+          onChange={(e) => onSerialParamChange({ baudRate: Number(e.target.value) })}
+          title="波特率"
+        >
+          {BAUD_RATES.map((b) => (
+            <option key={b} value={b}>
+              {b} bps
+            </option>
+          ))}
+        </select>
+
+        <select
+          className="select select-sm mono"
+          disabled={serialState.connected}
+          value={serialState.parity}
+          onChange={(e) =>
+            onSerialParamChange({ parity: e.target.value as SerialConnectionState['parity'] })
+          }
+          title="校验位"
+        >
+          <option value="none">8N1</option>
+          <option value="even">8E1</option>
+          <option value="odd">8O1</option>
+        </select>
+
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: 'var(--text-muted)' }}>
+          超时
+          <input
+            type="number"
+            min={100}
+            max={5000}
+            step={100}
+            className="input input-sm mono"
+            style={{ width: 64 }}
+            value={serialState.timeoutMs}
+            onChange={(e) => onSerialParamChange({ timeoutMs: Math.max(100, Number(e.target.value) || 600) })}
+          />
+          ms
+        </label>
+
+        {!serialState.connected ? (
+          <>
+            <button className="btn btn-primary" onClick={onConnectSerial}>
+              <Plug size={14} />
+              连接串口
+            </button>
+            <button className="btn btn-warning" onClick={onConnectMock} title="无硬件时模拟充电桩响应与混杂日志">
+              <PlugZap size={14} />
+              模拟设备
+            </button>
+          </>
+        ) : (
+          <>
+            <span className="badge badge-rw" title={serialState.portLabel}>
+              {serialState.portLabel}
+            </span>
+            <button className="btn btn-danger" onClick={onDisconnect}>
+              断开
+            </button>
+          </>
+        )}
+      </div>
+    </header>
+  );
+}

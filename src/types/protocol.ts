@@ -1,0 +1,95 @@
+export type AccessMode = 'ro' | 'wo' | 'rw';
+
+export type ModbusFunctionCode = 1 | 2 | 3 | 4 | 5 | 6 | 15 | 16;
+
+export type RegisterDataType =
+  | 'uint16'
+  | 'int16'
+  | 'uint32'
+  | 'int32'
+  | 'uint64'
+  | 'float32'
+  | 'string'
+  | 'ipv4'
+  | 'mac'
+  | 'bitmask'
+  | 'datetime_packed'
+  | 'trigger'
+  | 'hex';
+
+export type ByteOrder = 'ABCD' | 'CDAB' | 'BADC' | 'DCBA';
+
+export type ModeTag = 'common' | 'standard' | 'accu' | 'calibration';
+
+export interface SerialDefaults {
+  baudRate: number;
+  dataBits: 7 | 8;
+  stopBits: 1 | 2;
+  parity: 'none' | 'even' | 'odd';
+  timeoutMs: number;
+  frameGapMs: number;
+}
+
+export interface GroupDef {
+  id: string;
+  name: string;
+  modeTag?: ModeTag;
+  description?: string;
+}
+
+export interface RegisterDef {
+  id: string;
+  name: string;
+  /** 逻辑编号，如 P001、CAL_CMD，便于查阅 */
+  code?: string;
+  group: string;
+  /** 零基寄存器地址（支持十进制整数，展示时可同时看 Hex/Dec） */
+  address: number;
+  /** 占用的 16 位寄存器个数 */
+  length: number;
+  /** 读指令功能码，如 3 (0x03) / 4 (0x04) */
+  readFunc?: ModbusFunctionCode;
+  /** 写指令功能码，如 6 (0x06) / 16 (0x10) */
+  writeFunc?: ModbusFunctionCode;
+  /** 读写权限 */
+  access: AccessMode;
+  /** 数据类型 */
+  dataType: RegisterDataType;
+  /** 多寄存器字/字节序，默认 ABCD（高字在前，高字节在前） */
+  byteOrder?: ByteOrder;
+  /** 物理值 = 原始值 * scale；写入时 原始值 = Math.round(物理值 / scale) */
+  scale?: number;
+  unit?: string;
+  /** 枚举映射，key 为数值字符串 */
+  enumMap?: Record<string, string>;
+  /** 位图定义，key 为 bit 序号（"0".."15"） */
+  bitMap?: Record<string, string>;
+  /** trigger 类型的默认写入值，例如 0xFF00 (65280) */
+  triggerValue?: number;
+  /** trigger 类型是否需要二次确认（如恢复出厂、复位、清三元组） */
+  dangerous?: boolean;
+  /** 模式标签：common 通用 / standard 常规模式 / accu ACCU模式 / calibration 校表模式 */
+  modeTag?: ModeTag;
+  /** 若为 true，批量写时不允许与相邻寄存器合并，必须独立写入（如 RN8209C 0x0202 命令寄存器） */
+  isolatedWrite?: boolean;
+  description?: string;
+}
+
+export interface ProtocolConfig {
+  schemaVersion: string;
+  protocolName: string;
+  description?: string;
+  defaultSlaveAddress: number;
+  serialDefaults: SerialDefaults;
+  groups: GroupDef[];
+  registers: RegisterDef[];
+}
+
+export interface RegisterRuntimeValue {
+  rawRegs: number[];
+  rawHex: string;
+  displayValue: string;
+  editValue: string;
+  updatedAt: number;
+  error?: string;
+}
