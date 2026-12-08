@@ -24,6 +24,20 @@ describe('aevac-rtx5 default config', () => {
     expect(modes.has('accu')).toBe(true);
     expect(modes.has('calibration')).toBe(true);
     expect(modes.has('common')).toBe(true);
+    expect(res.config!.quickSections?.length).toBe(4);
+    expect(res.config!.quickActionIds).toEqual(['p103_save_param', 'p107_soft_reset']);
+  });
+
+  it('rejects quickSections referencing unknown register ids', () => {
+    const broken = {
+      ...structuredClone(defaultJson),
+      quickSections: [
+        { id: 'bad', title: '无效分区', registerIds: ['non_existent_reg'] },
+      ],
+    };
+    const res = validateProtocolConfig(broken);
+    expect(res.valid).toBe(false);
+    expect(res.errors.some((e) => e.includes('non_existent_reg'))).toBe(true);
   });
 });
 

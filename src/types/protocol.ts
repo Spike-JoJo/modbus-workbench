@@ -75,6 +75,17 @@ export interface RegisterDef {
   description?: string;
 }
 
+export type QuickSectionIcon = 'device' | 'server' | 'ethernet' | 'cellular';
+
+export interface QuickSectionDef {
+  id: string;
+  title: string;
+  subtitle?: string;
+  icon?: QuickSectionIcon;
+  /** 按展示顺序引用的寄存器 ID 列表 */
+  registerIds: string[];
+}
+
 export interface ProtocolConfig {
   schemaVersion: string;
   protocolName: string;
@@ -82,6 +93,10 @@ export interface ProtocolConfig {
   defaultSlaveAddress: number;
   serialDefaults: SerialDefaults;
   groups: GroupDef[];
+  /** 常用配置卡片分区（可选，按寄存器 id 引用，不复制定义） */
+  quickSections?: QuickSectionDef[];
+  /** 常用配置顶部快捷动作寄存器 ID（可选，如保存参数、软件复位） */
+  quickActionIds?: string[];
   registers: RegisterDef[];
 }
 

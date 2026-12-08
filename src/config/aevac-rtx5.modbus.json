@@ -61,6 +61,63 @@
       "description": "0x0200–0x021F 电表校表区（需 accu_mode = 0；0x0202 含开始/结束校表与校准命令）"
     }
   ],
+  "quickSections": [
+    {
+      "id": "device_info",
+      "title": "设备信息与在线状态",
+      "subtitle": "程序编号、软件版本、桩号 SN 及当前链路/协议状态",
+      "icon": "device",
+      "registerIds": [
+        "p184_sw_code",
+        "p093_sw_ver",
+        "std_p011_pile_sn",
+        "p057_net_link",
+        "p058_proto_state",
+        "p056_rssi",
+        "p444_sim_iccid"
+      ]
+    },
+    {
+      "id": "platform_server",
+      "title": "平台服务器配置",
+      "subtitle": "主服务器连接模式（IP / 域名）与地址端口",
+      "icon": "server",
+      "registerIds": [
+        "p188_addr_choose",
+        "p041_server_ip",
+        "p189_domain",
+        "p043_server_port"
+      ]
+    },
+    {
+      "id": "ethernet_net",
+      "title": "以太网配置",
+      "subtitle": "DHCP / 静态模式切换与本地网络参数",
+      "icon": "ethernet",
+      "registerIds": [
+        "p266_eth_dhcp",
+        "p257_eth_ip",
+        "p259_eth_gw",
+        "p261_eth_mask",
+        "p263_eth_mac"
+      ]
+    },
+    {
+      "id": "cellular_apn",
+      "title": "4G APN 配置",
+      "subtitle": "蜂窝网络接入点与拨号认证参数",
+      "icon": "cellular",
+      "registerIds": [
+        "p141_4g_apn",
+        "p153_4g_name",
+        "p165_4g_pwd"
+      ]
+    }
+  ],
+  "quickActionIds": [
+    "p103_save_param",
+    "p107_soft_reset"
+  ],
   "registers": [
     {
       "id": "std_p001_addr",

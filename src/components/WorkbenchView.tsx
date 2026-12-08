@@ -2,13 +2,16 @@ import { useMemo, useState } from 'react';
 import {
   CheckSquare,
   DownloadCloud,
+  LayoutGrid,
   Play,
   RefreshCw,
   Square,
+  Star,
   UploadCloud,
   Zap,
 } from 'lucide-react';
 import { formatAddressHex } from '../core/modbusRtu';
+import { QuickConfigView } from './QuickConfigView';
 import type {
   AccessMode,
   ModeTag,
@@ -17,6 +20,8 @@ import type {
   RegisterFeedback,
   RegisterRuntimeValue,
 } from '../types/protocol';
+
+const QUICK_GROUP_ID = '__QUICK__';
 
 interface WorkbenchViewProps {
   config: ProtocolConfig;
@@ -71,10 +76,50 @@ export function WorkbenchView({
   onPollIntervalChange,
   onQuickModeWrite,
 }: WorkbenchViewProps) {
+  const quickSections = config.quickSections ?? [];
+  const hasQuickConfig = quickSections.length > 0;
+
   const [modeFilter, setModeFilter] = useState<'all' | ModeTag>('all');
-  const [selectedGroup, setSelectedGroup] = useState<string>('ALL');
+  const [selectedGroup, setSelectedGroup] = useState<string>(() =>
+    hasQuickConfig ? QUICK_GROUP_ID : 'ALL'
+  );
+  const [quickViewMode, setQuickViewMode] = useState<'cards' | 'table'>('cards');
   const [accessFilter, setAccessFilter] = useState<'all' | AccessMode>('all');
   const [search, setSearch] = useState('');
+
+  const registerMap = useMemo(() => {
+    const map = new Map<string, RegisterDef>();
+    for (const r of config.registers) {
+      map.set(r.id, r);
+    }
+    return map;
+  }, [config.registers]);
+
+  const quickRegisterIdList = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const sec of quickSections) {
+      for (const id of sec.registerIds) {
+        if (!seen.has(id) && registerMap.has(id)) {
+          seen.add(id);
+          list.push(id);
+        }
+      }
+    }
+    return list;
+  }, [quickSections, registerMap]);
+
+  const quickRegisterIdSet = useMemo(() => new Set(quickRegisterIdList), [quickRegisterIdList]);
+
+  const quickActions = useMemo(
+    () =>
+      (config.quickActionIds ?? [])
+        .map((id) => registerMap.get(id))
+        .filter((r): r is RegisterDef => Boolean(r)),
+    [config.quickActionIds, registerMap]
+  );
+
+  const isQuickSelected = hasQuickConfig && selectedGroup === QUICK_GROUP_ID;
 
   const matchesModeFilter = (tag: ModeTag | undefined): boolean => {
     const resolved = tag ?? 'common';
@@ -95,9 +140,16 @@ export function WorkbenchView({
 
   const visibleRegisters = useMemo(() => {
     const kw = search.trim().toLowerCase();
-    return config.registers.filter((r) => {
-      if (!matchesModeFilter(r.modeTag)) return false;
-      if (selectedGroup !== 'ALL' && r.group !== selectedGroup) return false;
+    const baseList = isQuickSelected
+      ? quickRegisterIdList
+          .map((id) => registerMap.get(id))
+          .filter((r): r is RegisterDef => Boolean(r))
+      : config.registers;
+
+    return baseList.filter((r) => {
+      if (!isQuickSelected && !matchesModeFilter(r.modeTag)) return false;
+      if (!isQuickSelected && selectedGroup !== 'ALL' && r.group !== selectedGroup) return false;
+      if (isQuickSelected && !quickRegisterIdSet.has(r.id)) return false;
       if (accessFilter !== 'all' && r.access !== accessFilter) return false;
       if (!kw) return true;
       return (
@@ -108,7 +160,17 @@ export function WorkbenchView({
         (r.description ?? '').toLowerCase().includes(kw)
       );
     });
-  }, [config.registers, modeFilter, selectedGroup, accessFilter, search]);
+  }, [
+    config.registers,
+    isQuickSelected,
+    quickRegisterIdList,
+    quickRegisterIdSet,
+    registerMap,
+    modeFilter,
+    selectedGroup,
+    accessFilter,
+    search,
+  ]);
 
   const selectedVisibleRegs = useMemo(
     () => visibleRegisters.filter((r) => selectedIds.has(r.id)),
@@ -154,12 +216,30 @@ export function WorkbenchView({
         <div>
           <div className="sidebar-section-title">寄存器分组</div>
           <div className="group-list">
+            {hasQuickConfig && (
+              <button
+                className={`group-item group-item-quick ${isQuickSelected ? 'active' : ''}`}
+                onClick={() => {
+                  setModeFilter('all');
+                  setSelectedGroup(QUICK_GROUP_ID);
+                }}
+                title="集中展示程序编号、软件版本、平台服务器、以太网与 4G APN 等常用配置"
+              >
+                <span className="group-quick-label">
+                  <Star size={13} />
+                  常用配置
+                </span>
+                <span className="val-hex">{quickRegisterIdList.length}</span>
+              </button>
+            )}
             <button
               className={`group-item ${selectedGroup === 'ALL' ? 'active' : ''}`}
               onClick={() => setSelectedGroup('ALL')}
             >
               <span>全部可见寄存器</span>
-              <span className="val-hex">{visibleRegisters.length}</span>
+              <span className="val-hex">
+                {config.registers.filter((r) => matchesModeFilter(r.modeTag)).length}
+              </span>
             </button>
             {visibleGroups.map((g) => {
               const count = config.registers.filter(
@@ -240,8 +320,39 @@ export function WorkbenchView({
 
       {/* 右侧主区域 */}
       <div className="work-area">
+        {isQuickSelected && quickViewMode === 'cards' ? (
+          <QuickConfigView
+            sections={quickSections}
+            registerMap={registerMap}
+            quickActions={quickActions}
+            connected={connected}
+            busy={busy}
+            values={values}
+            feedbacks={feedbacks}
+            draftInputs={draftInputs}
+            dirtyIds={dirtyIds}
+            viewMode={quickViewMode}
+            onViewModeChange={setQuickViewMode}
+            onDraftChange={onDraftChange}
+            onReadSingle={onReadSingle}
+            onWriteSingle={onWriteSingle}
+            onBatchRead={onBatchRead}
+            onBatchWriteDirty={onBatchWriteDirty}
+          />
+        ) : (
+          <>
         <div className="toolbar">
           <div className="toolbar-group">
+            {isQuickSelected && (
+              <button
+                className="btn btn-primary btn-xs"
+                onClick={() => setQuickViewMode('cards')}
+                title="切回常用配置 2×2 卡片视图"
+              >
+                <LayoutGrid size={13} />
+                切回卡片视图
+              </button>
+            )}
             <input
               className="input input-sm"
               style={{ width: 200 }}
@@ -539,6 +650,8 @@ export function WorkbenchView({
             </tbody>
           </table>
         </div>
+          </>
+        )}
       </div>
     </div>
   );

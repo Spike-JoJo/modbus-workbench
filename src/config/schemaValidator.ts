@@ -165,6 +165,52 @@ export function validateProtocolConfig(input: unknown): ValidationResult {
     });
   }
 
+  if (obj.quickSections !== undefined) {
+    if (!Array.isArray(obj.quickSections)) {
+      errors.push('quickSections 必须为数组');
+    } else {
+      const sectionIds = new Set<string>();
+      obj.quickSections.forEach((sec, idx) => {
+        if (!sec || typeof sec !== 'object') {
+          errors.push(`quickSections[${idx}] 必须为对象`);
+          return;
+        }
+        const so = sec as Record<string, unknown>;
+        if (typeof so.id !== 'string' || !so.id.trim()) {
+          errors.push(`quickSections[${idx}].id 不能为空`);
+        } else if (sectionIds.has(so.id)) {
+          errors.push(`quickSections[${idx}].id "${so.id}" 重复`);
+        } else {
+          sectionIds.add(so.id);
+        }
+        if (typeof so.title !== 'string' || !so.title.trim()) {
+          errors.push(`quickSections[${idx}].title 不能为空`);
+        }
+        if (!Array.isArray(so.registerIds)) {
+          errors.push(`quickSections[${idx}].registerIds 必须为数组`);
+        } else {
+          so.registerIds.forEach((rid, rIdx) => {
+            if (typeof rid !== 'string' || !regIds.has(rid)) {
+              errors.push(`quickSections[${idx}].registerIds[${rIdx}] "${String(rid)}" 未在 registers 中定义`);
+            }
+          });
+        }
+      });
+    }
+  }
+
+  if (obj.quickActionIds !== undefined) {
+    if (!Array.isArray(obj.quickActionIds)) {
+      errors.push('quickActionIds 必须为数组');
+    } else {
+      obj.quickActionIds.forEach((rid, idx) => {
+        if (typeof rid !== 'string' || !regIds.has(rid)) {
+          errors.push(`quickActionIds[${idx}] "${String(rid)}" 未在 registers 中定义`);
+        }
+      });
+    }
+  }
+
   if (errors.length > 0) {
     return { valid: false, errors };
   }
