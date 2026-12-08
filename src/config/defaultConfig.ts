@@ -13,10 +13,14 @@ function mergeDefaultQuickMeta(config: ProtocolConfig): ProtocolConfig {
   const regIdSet = new Set(config.registers.map((r) => r.id));
 
   let next = config;
-  if (!config.quickSections && def.quickSections) {
+  const hasValidModeQuick =
+    Boolean(config.quickSections?.some((sec) => sec.modes && sec.modes.length > 0)) &&
+    !config.quickSections?.some((sec) => sec.modes?.includes('all' as never));
+  if ((!config.quickSections || !hasValidModeQuick) && def.quickSections) {
     const matched = def.quickSections
       .map((sec) => ({
         ...sec,
+        kpiRegisterIds: sec.kpiRegisterIds?.filter((id) => regIdSet.has(id)),
         registerIds: sec.registerIds.filter((id) => regIdSet.has(id)),
       }))
       .filter((sec) => sec.registerIds.length > 0);

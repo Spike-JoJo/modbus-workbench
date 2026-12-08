@@ -4,6 +4,7 @@ import type {
   ModbusFunctionCode,
   ModeTag,
   ProtocolConfig,
+  QuickViewMode,
   RegisterDataType,
 } from '../types/protocol';
 
@@ -26,6 +27,7 @@ const VALID_DATA_TYPES: RegisterDataType[] = [
 ];
 const VALID_BYTE_ORDERS: ByteOrder[] = ['ABCD', 'CDAB', 'BADC', 'DCBA'];
 const VALID_MODE_TAGS: ModeTag[] = ['common', 'standard', 'accu', 'calibration'];
+const VALID_QUICK_MODES: QuickViewMode[] = ['standard', 'accu', 'calibration'];
 
 export interface ValidationResult {
   valid: boolean;
@@ -185,6 +187,30 @@ export function validateProtocolConfig(input: unknown): ValidationResult {
         }
         if (typeof so.title !== 'string' || !so.title.trim()) {
           errors.push(`quickSections[${idx}].title 不能为空`);
+        }
+        if (so.modes !== undefined) {
+          if (!Array.isArray(so.modes) || so.modes.length === 0) {
+            errors.push(`quickSections[${idx}].modes 必须为非空数组`);
+          } else {
+            so.modes.forEach((m, mIdx) => {
+              if (!VALID_QUICK_MODES.includes(m as QuickViewMode)) {
+                errors.push(`quickSections[${idx}].modes[${mIdx}] "${String(m)}" 无效`);
+              }
+            });
+          }
+        }
+        if (so.kpiRegisterIds !== undefined) {
+          if (!Array.isArray(so.kpiRegisterIds)) {
+            errors.push(`quickSections[${idx}].kpiRegisterIds 必须为数组`);
+          } else {
+            so.kpiRegisterIds.forEach((rid, kIdx) => {
+              if (typeof rid !== 'string' || !regIds.has(rid)) {
+                errors.push(
+                  `quickSections[${idx}].kpiRegisterIds[${kIdx}] "${String(rid)}" 未在 registers 中定义`
+                );
+              }
+            });
+          }
         }
         if (!Array.isArray(so.registerIds)) {
           errors.push(`quickSections[${idx}].registerIds 必须为数组`);

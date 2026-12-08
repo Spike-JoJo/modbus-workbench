@@ -16,6 +16,7 @@ import type {
   AccessMode,
   ModeTag,
   ProtocolConfig,
+  QuickViewMode,
   RegisterDef,
   RegisterFeedback,
   RegisterRuntimeValue,
@@ -46,12 +47,10 @@ interface WorkbenchViewProps {
   onQuickModeWrite: (address: number, value: number, label: string) => Promise<void>;
 }
 
-const MODE_LABELS: Record<'all' | ModeTag, string> = {
-  all: '全部模式',
+const MODE_LABELS: Record<QuickViewMode, string> = {
   standard: '常规模式',
   accu: 'ACCU 模式',
   calibration: 'RN8209 校表',
-  common: '通用区',
 };
 
 export function WorkbenchView({
@@ -76,16 +75,22 @@ export function WorkbenchView({
   onPollIntervalChange,
   onQuickModeWrite,
 }: WorkbenchViewProps) {
-  const quickSections = config.quickSections ?? [];
-  const hasQuickConfig = quickSections.length > 0;
+  const allQuickSections = config.quickSections ?? [];
 
-  const [modeFilter, setModeFilter] = useState<'all' | ModeTag>('all');
+  const [modeFilter, setModeFilter] = useState<QuickViewMode>('standard');
   const [selectedGroup, setSelectedGroup] = useState<string>(() =>
-    hasQuickConfig ? QUICK_GROUP_ID : 'ALL'
+    allQuickSections.length > 0 ? QUICK_GROUP_ID : 'ALL'
   );
   const [quickViewMode, setQuickViewMode] = useState<'cards' | 'table'>('cards');
   const [accessFilter, setAccessFilter] = useState<'all' | AccessMode>('all');
   const [search, setSearch] = useState('');
+
+  const activeQuickSections = useMemo(
+    () => allQuickSections.filter((sec) => !sec.modes || sec.modes.includes(modeFilter)),
+    [allQuickSections, modeFilter]
+  );
+
+  const hasQuickConfig = activeQuickSections.length > 0;
 
   const registerMap = useMemo(() => {
     const map = new Map<string, RegisterDef>();
@@ -98,7 +103,7 @@ export function WorkbenchView({
   const quickRegisterIdList = useMemo(() => {
     const seen = new Set<string>();
     const list: string[] = [];
-    for (const sec of quickSections) {
+    for (const sec of activeQuickSections) {
       for (const id of sec.registerIds) {
         if (!seen.has(id) && registerMap.has(id)) {
           seen.add(id);
@@ -107,7 +112,7 @@ export function WorkbenchView({
       }
     }
     return list;
-  }, [quickSections, registerMap]);
+  }, [activeQuickSections, registerMap]);
 
   const quickRegisterIdSet = useMemo(() => new Set(quickRegisterIdList), [quickRegisterIdList]);
 
@@ -123,15 +128,12 @@ export function WorkbenchView({
 
   const matchesModeFilter = (tag: ModeTag | undefined): boolean => {
     const resolved = tag ?? 'common';
-    if (modeFilter === 'all') return true;
     if (modeFilter === 'accu') return resolved === 'accu';
     if (modeFilter === 'calibration') return resolved === 'calibration';
-    if (modeFilter === 'standard') return resolved !== 'accu' && resolved !== 'calibration';
-    return resolved === modeFilter;
+    return resolved !== 'accu' && resolved !== 'calibration';
   };
 
   const visibleGroups = useMemo(() => {
-    if (modeFilter === 'all') return config.groups;
     return config.groups.filter((g) => {
       if (matchesModeFilter(g.modeTag)) return true;
       return config.registers.some((r) => r.group === g.id && matchesModeFilter(r.modeTag));
@@ -198,13 +200,15 @@ export function WorkbenchView({
         <div>
           <div className="sidebar-section-title">模式视图</div>
           <div className="mode-pills">
-            {(['all', 'standard', 'accu', 'calibration'] as const).map((m) => (
+            {(['standard', 'accu', 'calibration'] as const).map((m) => (
               <button
                 key={m}
                 className={`mode-pill ${modeFilter === m ? 'active' : ''}`}
                 onClick={() => {
                   setModeFilter(m);
-                  setSelectedGroup('ALL');
+                  if (selectedGroup !== QUICK_GROUP_ID) {
+                    setSelectedGroup('ALL');
+                  }
                 }}
               >
                 {MODE_LABELS[m]}
@@ -219,15 +223,12 @@ export function WorkbenchView({
             {hasQuickConfig && (
               <button
                 className={`group-item group-item-quick ${isQuickSelected ? 'active' : ''}`}
-                onClick={() => {
-                  setModeFilter('all');
-                  setSelectedGroup(QUICK_GROUP_ID);
-                }}
-                title="集中展示程序编号、软件版本、平台服务器、以太网与 4G APN 等常用配置"
+                onClick={() => setSelectedGroup(QUICK_GROUP_ID)}
+                title={`当前模式（${MODE_LABELS[modeFilter]}）的专属常用配置`}
               >
                 <span className="group-quick-label">
                   <Star size={13} />
-                  常用配置
+                  常用配置 ({MODE_LABELS[modeFilter].replace('模式', '')})
                 </span>
                 <span className="val-hex">{quickRegisterIdList.length}</span>
               </button>
@@ -322,7 +323,8 @@ export function WorkbenchView({
       <div className="work-area">
         {isQuickSelected && quickViewMode === 'cards' ? (
           <QuickConfigView
-            sections={quickSections}
+            modeLabel={MODE_LABELS[modeFilter]}
+            sections={activeQuickSections}
             registerMap={registerMap}
             quickActions={quickActions}
             connected={connected}

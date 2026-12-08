@@ -67,6 +67,14 @@
       "title": "设备信息与在线状态",
       "subtitle": "程序编号、软件版本、桩号 SN 及当前链路/协议状态",
       "icon": "device",
+      "modes": ["standard"],
+      "kpiRegisterIds": [
+        "p184_sw_code",
+        "p093_sw_ver",
+        "p057_net_link",
+        "p058_proto_state",
+        "p056_rssi"
+      ],
       "registerIds": [
         "p184_sw_code",
         "p093_sw_ver",
@@ -82,6 +90,7 @@
       "title": "平台服务器配置",
       "subtitle": "主服务器连接模式（IP / 域名）与地址端口",
       "icon": "server",
+      "modes": ["standard"],
       "registerIds": [
         "p188_addr_choose",
         "p041_server_ip",
@@ -94,6 +103,7 @@
       "title": "以太网配置",
       "subtitle": "DHCP / 静态模式切换与本地网络参数",
       "icon": "ethernet",
+      "modes": ["standard"],
       "registerIds": [
         "p266_eth_dhcp",
         "p257_eth_ip",
@@ -107,10 +117,157 @@
       "title": "4G APN 配置",
       "subtitle": "蜂窝网络接入点与拨号认证参数",
       "icon": "cellular",
+      "modes": ["standard"],
       "registerIds": [
         "p141_4g_apn",
         "p153_4g_name",
         "p165_4g_pwd"
+      ]
+    },
+    {
+      "id": "accu_status",
+      "title": "ACCU 设备与充电状态",
+      "subtitle": "ACCU 重映射核心标识与当前枪状态",
+      "icon": "device",
+      "modes": ["accu"],
+      "kpiRegisterIds": [
+        "accu_p015_chg_state",
+        "accu_p014_single_power",
+        "accu_p001_proto_ver",
+        "accu_p002_guns",
+        "accu_p003_single_dual"
+      ],
+      "registerIds": [
+        "accu_p015_chg_state",
+        "accu_p014_single_power",
+        "accu_p001_proto_ver",
+        "accu_p002_guns",
+        "accu_p003_single_dual",
+        "accu_p004_sn_head"
+      ]
+    },
+    {
+      "id": "accu_metering",
+      "title": "ACCU 实时充电计量",
+      "subtitle": "ACCU 映射区电压、电流与实时功率",
+      "icon": "gauge",
+      "modes": ["accu"],
+      "kpiRegisterIds": [
+        "accu_p016_vol",
+        "accu_p017_cur",
+        "accu_p020_pwr"
+      ],
+      "registerIds": [
+        "accu_p016_vol",
+        "accu_p017_cur",
+        "accu_p020_pwr"
+      ]
+    },
+    {
+      "id": "accu_control",
+      "title": "ACCU 功率与通信控制",
+      "subtitle": "最大功率设定、从机地址与 ACCU 模式切换",
+      "icon": "wrench",
+      "modes": ["accu"],
+      "registerIds": [
+        "accu_p022_rated_pwr",
+        "accu_p024_slave_addr",
+        "p108_accu_mode"
+      ]
+    },
+    {
+      "id": "accu_version_link",
+      "title": "版本与平台在线状态",
+      "subtitle": "固件版本、程序编号与当前链路状态",
+      "icon": "server",
+      "modes": ["accu"],
+      "kpiRegisterIds": [
+        "p184_sw_code",
+        "p093_sw_ver",
+        "p057_net_link",
+        "p058_proto_state"
+      ],
+      "registerIds": [
+        "p184_sw_code",
+        "p093_sw_ver",
+        "p057_net_link",
+        "p058_proto_state"
+      ]
+    },
+    {
+      "id": "cal_status_cmd",
+      "title": "RN8209C 校表状态与命令",
+      "subtitle": "校表流程状态、错误码、有效标志与校准命令入口",
+      "icon": "wrench",
+      "modes": ["calibration"],
+      "kpiRegisterIds": [
+        "rn_state",
+        "rn_error",
+        "rn_calibrated",
+        "rn_valid"
+      ],
+      "registerIds": [
+        "rn_state",
+        "rn_error",
+        "rn_calibrated",
+        "rn_valid",
+        "rn_cmd"
+      ]
+    },
+    {
+      "id": "cal_reference",
+      "title": "标准源参考参数",
+      "subtitle": "设置标准表电压、电流与相位功率因数",
+      "icon": "server",
+      "modes": ["calibration"],
+      "registerIds": [
+        "rn_ref_vol",
+        "rn_ref_cur",
+        "rn_ref_pf"
+      ]
+    },
+    {
+      "id": "cal_sampling",
+      "title": "实时采样与原始值",
+      "subtitle": "RN8209C 采样电压/电流/功率、累计电能脉冲与原始寄存器读数",
+      "icon": "gauge",
+      "modes": ["calibration"],
+      "kpiRegisterIds": [
+        "rn_meas_vol",
+        "rn_meas_cur",
+        "rn_meas_pwr",
+        "rn_data_age"
+      ],
+      "registerIds": [
+        "rn_meas_vol",
+        "rn_meas_cur",
+        "rn_meas_pwr",
+        "rn_data_age",
+        "rn_pulses",
+        "rn_raw_u",
+        "rn_raw_i",
+        "rn_raw_p"
+      ]
+    },
+    {
+      "id": "cal_coefficients",
+      "title": "校准增益与换算系数",
+      "subtitle": "有功增益、相位寄存器、软件换算系数与电能常数",
+      "icon": "device",
+      "modes": ["calibration"],
+      "kpiRegisterIds": [
+        "rn_pgain",
+        "rn_phase",
+        "rn_hfconst",
+        "rn_ec"
+      ],
+      "registerIds": [
+        "rn_pgain",
+        "rn_phase",
+        "rn_hfconst",
+        "rn_ec",
+        "rn_ugain",
+        "rn_igain"
       ]
     }
   ],

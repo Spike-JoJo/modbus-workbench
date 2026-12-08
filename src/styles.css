@@ -297,7 +297,7 @@ body,
 
 .mode-pills {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   gap: 5px;
 }
 
@@ -939,6 +939,18 @@ body,
   border: 1px solid rgba(168, 85, 247, 0.35);
 }
 
+.quick-icon-gauge {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+
+.quick-icon-wrench {
+  background: rgba(244, 63, 94, 0.18);
+  color: #fb7185;
+  border: 1px solid rgba(244, 63, 94, 0.35);
+}
+
 .quick-section-title {
   font-size: 13.5px;
   font-weight: 700;
@@ -990,6 +1002,11 @@ body,
 .kpi-tone-warn {
   border-color: rgba(245, 158, 11, 0.4);
   background: rgba(245, 158, 11, 0.06);
+}
+
+.kpi-tone-err {
+  border-color: rgba(239, 68, 68, 0.5);
+  background: rgba(239, 68, 68, 0.1);
 }
 
 .kpi-tile-top {

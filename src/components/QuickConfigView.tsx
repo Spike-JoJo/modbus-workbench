@@ -3,6 +3,7 @@ import {
   CheckSquare,
   Cpu,
   DownloadCloud,
+  Gauge,
   LayoutGrid,
   Network,
   Radio,
@@ -12,6 +13,7 @@ import {
   Server,
   Table2,
   UploadCloud,
+  Wrench,
   Zap,
 } from 'lucide-react';
 import { formatAddressHex } from '../core/modbusRtu';
@@ -24,6 +26,7 @@ import type {
 } from '../types/protocol';
 
 interface QuickConfigViewProps {
+  modeLabel: string;
   sections: QuickSectionDef[];
   registerMap: Map<string, RegisterDef>;
   quickActions: RegisterDef[];
@@ -42,14 +45,6 @@ interface QuickConfigViewProps {
   onBatchWriteDirty: (regs: RegisterDef[]) => Promise<void>;
 }
 
-const KPI_REGISTER_IDS = new Set([
-  'p184_sw_code',
-  'p093_sw_ver',
-  'p057_net_link',
-  'p058_proto_state',
-  'p056_rssi',
-]);
-
 function renderSectionIcon(icon?: QuickSectionIcon) {
   switch (icon) {
     case 'device':
@@ -60,6 +55,10 @@ function renderSectionIcon(icon?: QuickSectionIcon) {
       return <Network size={15} />;
     case 'cellular':
       return <Radio size={15} />;
+    case 'gauge':
+      return <Gauge size={15} />;
+    case 'wrench':
+      return <Wrench size={15} />;
     default:
       return <LayoutGrid size={15} />;
   }
@@ -75,7 +74,7 @@ function formatSwVersionHint(regId: string, rt?: RegisterRuntimeValue): string |
   return `V${major}.${minor}.${amend}.${debug}`;
 }
 
-function getStatusTone(regId: string, rt?: RegisterRuntimeValue): 'ok' | 'warn' | 'muted' {
+function getStatusTone(regId: string, rt?: RegisterRuntimeValue): 'ok' | 'warn' | 'err' | 'muted' {
   if (!rt || rt.error) return 'muted';
   if (regId === 'p057_net_link' || regId === 'p058_proto_state') {
     if (rt.editValue === '2') return 'ok';
@@ -86,10 +85,24 @@ function getStatusTone(regId: string, rt?: RegisterRuntimeValue): 'ok' | 'warn' 
     if (!Number.isNaN(n) && n >= 15 && n <= 31) return 'ok';
     if (!Number.isNaN(n) && n > 0 && n < 15) return 'warn';
   }
+  if (regId === 'accu_p015_chg_state') {
+    if (rt.editValue === '2') return 'ok';
+    if (rt.editValue === '1') return 'warn';
+    if (rt.editValue === '3') return 'err';
+  }
+  if (regId === 'rn_calibrated' || regId === 'rn_valid') {
+    if (rt.editValue === '1') return 'ok';
+    if (rt.editValue === '0') return 'warn';
+  }
+  if (regId === 'rn_error') {
+    if (rt.editValue === '0') return 'ok';
+    if (rt.editValue !== '') return 'err';
+  }
   return 'muted';
 }
 
 export function QuickConfigView({
+  modeLabel,
   sections,
   registerMap,
   quickActions,
@@ -388,7 +401,7 @@ export function QuickConfigView({
             </button>
           </div>
           <span className="quick-summary-hint">
-            共 {allQuickRegs.length} 项常用寄存器 · 改完网络/平台参数请点击「保存系统参数」
+            <strong style={{ color: 'var(--text)' }}>{modeLabel}</strong> · 共 {allQuickRegs.length} 项常用寄存器
           </span>
         </div>
 
@@ -442,13 +455,15 @@ export function QuickConfigView({
           {resolvedSections.map((sec) => {
             const secReadable = sec.registers.filter((r) => r.access !== 'wo');
             const secDirty = sec.registers.filter((r) => dirtyIds.has(r.id) && r.access !== 'ro');
-            const isDeviceCard = sec.id === 'device_info';
-            const kpiRegs = isDeviceCard
-              ? sec.registers.filter((r) => KPI_REGISTER_IDS.has(r.id))
-              : [];
-            const fieldRegs = isDeviceCard
-              ? sec.registers.filter((r) => !KPI_REGISTER_IDS.has(r.id))
-              : sec.registers;
+            const kpiIdSet = new Set(sec.kpiRegisterIds ?? []);
+            const kpiRegs =
+              kpiIdSet.size > 0
+                ? sec.registers.filter((r) => kpiIdSet.has(r.id))
+                : [];
+            const fieldRegs =
+              kpiIdSet.size > 0
+                ? sec.registers.filter((r) => !kpiIdSet.has(r.id))
+                : sec.registers;
 
             return (
               <section key={sec.id} className="quick-section-card">
@@ -493,9 +508,11 @@ export function QuickConfigView({
                   {kpiRegs.length > 0 && (
                     <div className="kpi-grid">{kpiRegs.map((reg) => renderKpiTile(reg))}</div>
                   )}
-                  <div className="quick-field-list">
-                    {fieldRegs.map((reg) => renderFieldRow(reg))}
-                  </div>
+                  {fieldRegs.length > 0 && (
+                    <div className="quick-field-list">
+                      {fieldRegs.map((reg) => renderFieldRow(reg))}
+                    </div>
+                  )}
                 </div>
               </section>
             );

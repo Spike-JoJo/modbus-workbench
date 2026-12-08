@@ -75,13 +75,19 @@ export interface RegisterDef {
   description?: string;
 }
 
-export type QuickSectionIcon = 'device' | 'server' | 'ethernet' | 'cellular';
+export type QuickViewMode = 'standard' | 'accu' | 'calibration';
+
+export type QuickSectionIcon = 'device' | 'server' | 'ethernet' | 'cellular' | 'gauge' | 'wrench';
 
 export interface QuickSectionDef {
   id: string;
   title: string;
   subtitle?: string;
   icon?: QuickSectionIcon;
+  /** 适用的模式视图列表；省略时在所有模式下均显示 */
+  modes?: QuickViewMode[];
+  /** 在卡片顶部以 KPI 芯片醒目展示的寄存器 ID（应包含在 registerIds 中） */
+  kpiRegisterIds?: string[];
   /** 按展示顺序引用的寄存器 ID 列表 */
   registerIds: string[];
 }

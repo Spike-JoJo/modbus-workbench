@@ -24,7 +24,17 @@ describe('aevac-rtx5 default config', () => {
     expect(modes.has('accu')).toBe(true);
     expect(modes.has('calibration')).toBe(true);
     expect(modes.has('common')).toBe(true);
-    expect(res.config!.quickSections?.length).toBe(4);
+    const quickSections = res.config!.quickSections ?? [];
+    for (const m of ['standard', 'accu', 'calibration'] as const) {
+      const modeSections = quickSections.filter((s) => !s.modes || s.modes.includes(m));
+      expect(modeSections.length).toBeGreaterThanOrEqual(4);
+    }
+    const stdIds = quickSections.filter((s) => s.modes?.includes('standard')).map((s) => s.id);
+    const accuIds = quickSections.filter((s) => s.modes?.includes('accu')).map((s) => s.id);
+    const calIds = quickSections.filter((s) => s.modes?.includes('calibration')).map((s) => s.id);
+    expect(stdIds).not.toEqual(accuIds);
+    expect(accuIds).not.toEqual(calIds);
+    expect(stdIds).not.toEqual(calIds);
     expect(res.config!.quickActionIds).toEqual(['p103_save_param', 'p107_soft_reset']);
   });
 
