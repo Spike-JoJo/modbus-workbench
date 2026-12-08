@@ -1,9 +1,12 @@
+import type { AnsiSegment } from '../core/ansiParser';
+
 export interface LogEntry {
   id: number;
   timestamp: number;
   source: 'device' | 'parse_fail' | 'system';
   text: string;
   rawBytes: Uint8Array;
+  ansiSegments?: AnsiSegment[];
 }
 
 export interface ModbusPacketEntry {

@@ -22,6 +22,13 @@ function formatTs(ts: number): string {
   return `${hh}:${mm}:${ss}.${ms}`;
 }
 
+function getPlainLogText(entry: LogEntry): string {
+  if (entry.ansiSegments) {
+    return entry.ansiSegments.map((seg) => seg.text).join('');
+  }
+  return stripAnsi(entry.text).replace(/\r?\n$/, '');
+}
+
 export function LogMonitorView({
   logs,
   packets,
@@ -46,7 +53,7 @@ export function LogMonitorView({
     return logs.filter((item) => {
       if (sourceFilter !== 'all' && item.source !== sourceFilter) return false;
       if (!kw) return true;
-      const plain = stripAnsi(item.text).toLowerCase();
+      const plain = getPlainLogText(item).toLowerCase();
       const hex = bytesToHex(item.rawBytes).toLowerCase();
       return plain.includes(kw) || hex.includes(kw);
     });
@@ -68,8 +75,7 @@ export function LogMonitorView({
     const lines = filteredLogs.map((l) => {
       const prefix = showTimestamp ? `[${formatTs(l.timestamp)}] ` : '';
       const tag = l.source === 'parse_fail' ? '[PARSE_FAIL] ' : l.source === 'system' ? '[SYS] ' : '';
-      const body =
-        viewMode === 'hex' ? bytesToHex(l.rawBytes) : stripAnsi(l.text).replace(/\r?\n$/, '');
+      const body = viewMode === 'hex' ? bytesToHex(l.rawBytes) : getPlainLogText(l);
       return `${prefix}${tag}${body}`;
     });
     const blob = new Blob([lines.join('\n') + '\n'], { type: 'text/plain;charset=utf-8' });
@@ -178,11 +184,12 @@ export function LogMonitorView({
                   <span style={{ whiteSpace: 'pre-wrap' }}>
                     {viewMode === 'hex'
                       ? bytesToHex(entry.rawBytes)
-                      : parseAnsiText(entry.text.replace(/\r?\n$/, '')).map((seg, i) => (
+                      : (entry.ansiSegments ?? parseAnsiText(entry.text.replace(/\r?\n$/, ''))).map((seg, i) => (
                           <span
                             key={i}
                             style={{
                               color: seg.color,
+                              backgroundColor: seg.backgroundColor,
                               fontWeight: seg.bold ? 700 : undefined,
                             }}
                           >

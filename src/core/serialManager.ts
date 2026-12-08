@@ -14,6 +14,7 @@ import {
   parseModbusResponse,
   type ParsedModbusResponse,
 } from './modbusRtu';
+import { AnsiStreamParser, parseAnsiText } from './ansiParser';
 import { MixedStreamSplitter } from './streamSplitter';
 
 export interface SerialManagerListeners {
@@ -43,6 +44,7 @@ export class SerialModbusManager {
   private activeTimer: ReturnType<typeof setTimeout> | null = null;
 
   private readonly splitter: MixedStreamSplitter;
+  private readonly ansiParser = new AnsiStreamParser();
   private readonly listeners: SerialManagerListeners;
 
   private state: SerialConnectionState = {
@@ -155,6 +157,7 @@ export class SerialModbusManager {
 
     this.rejectAllPending('串口已断开');
     this.splitter.reset();
+    this.ansiParser.reset();
 
     if (this.reader) {
       try {
@@ -431,12 +434,15 @@ export class SerialModbusManager {
 
   private handleLogChunk(bytes: Uint8Array, source: 'device' | 'parse_fail'): void {
     const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+    const lineText = text.replace(/\r?\n$/, '');
+    const ansiSegments = source === 'device' ? this.ansiParser.parse(lineText) : parseAnsiText(lineText);
     this.listeners.onLog({
       id: this.seqId++,
       timestamp: Date.now(),
       source,
       text,
       rawBytes: bytes,
+      ansiSegments,
     });
   }
 

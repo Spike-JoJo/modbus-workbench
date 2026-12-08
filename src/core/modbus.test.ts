@@ -11,6 +11,7 @@ import {
   planBatchWriteChunks,
   verifyCrc16,
 } from './modbusRtu';
+import { AnsiStreamParser, parseAnsiText } from './ansiParser';
 import { MixedStreamSplitter } from './streamSplitter';
 import type { RegisterDef } from '../types/protocol';
 
@@ -249,5 +250,50 @@ describe('Batch read/write planners', () => {
     expect(writeChunks[1].startAddress).toBe(0x0203);
     expect(writeChunks[1].func).toBe(16);
     expect(writeChunks[1].regs).toEqual([2200, 500]);
+  });
+});
+
+describe('AnsiStreamParser', () => {
+  it('persists color and bold state across multi-line JSON logs until reset', () => {
+    const parser = new AnsiStreamParser();
+
+    const line1 = parser.parse('\x1b[1;36m');
+    expect(line1).toEqual([{ text: '' }]);
+
+    const line2 = parser.parse('< {');
+    expect(line2).toEqual([{ text: '< {', color: '#22d3ee', backgroundColor: undefined, bold: true }]);
+
+    const line3 = parser.parse('<     "code": 200');
+    expect(line3).toEqual([
+      { text: '<     "code": 200', color: '#22d3ee', backgroundColor: undefined, bold: true },
+    ]);
+
+    const line4 = parser.parse('\x1b[0m');
+    expect(line4).toEqual([{ text: '' }]);
+
+    const line5 = parser.parse('plain text');
+    expect(line5).toEqual([{ text: 'plain text', color: undefined, backgroundColor: undefined, bold: false }]);
+  });
+
+  it('reassembles split ANSI escape sequences across chunks', () => {
+    const parser = new AnsiStreamParser();
+
+    const part1 = parser.parse('prefix \x1b[1;3');
+    expect(part1).toEqual([{ text: 'prefix ', color: undefined, backgroundColor: undefined, bold: false }]);
+
+    const part2 = parser.parse('3mwarning\x1b[0m tail');
+    expect(part2).toEqual([
+      { text: 'warning', color: '#facc15', backgroundColor: undefined, bold: true },
+      { text: ' tail', color: undefined, backgroundColor: undefined, bold: false },
+    ]);
+  });
+
+  it('supports foreground, background and partial resets', () => {
+    const segs = parseAnsiText('\x1b[1;32;40mOK\x1b[49;22m plain-green\x1b[39m default');
+    expect(segs).toEqual([
+      { text: 'OK', color: '#4ade80', backgroundColor: '#0f172a', bold: true },
+      { text: ' plain-green', color: '#4ade80', backgroundColor: undefined, bold: false },
+      { text: ' default', color: undefined, backgroundColor: undefined, bold: false },
+    ]);
   });
 });
