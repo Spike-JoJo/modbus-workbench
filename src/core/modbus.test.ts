@@ -50,6 +50,30 @@ describe('aevac-rtx5 default config', () => {
     expect(res.valid).toBe(false);
     expect(res.errors.some((e) => e.includes('non_existent_reg'))).toBe(true);
   });
+
+  it('defines 0x0056-0x005A temperature registers as signed 0.1℃ int16', () => {
+    const res = validateProtocolConfig(defaultJson);
+    expect(res.valid).toBe(true);
+    const byAddr = new Map(res.config!.registers.map((r) => [r.address, r]));
+    const expected: Array<[number, string]> = [
+      [0x0056, 'p087_temp_l_in'],
+      [0x0057, 'p088_temp_n_in'],
+      [0x0058, 'p089_temp_l_out'],
+      [0x0059, 'p090_temp_n_out'],
+      [0x005a, 'p091_temp_inner'],
+    ];
+    for (const [addr, id] of expected) {
+      const reg = byAddr.get(addr);
+      expect(reg?.id).toBe(id);
+      expect(reg?.dataType).toBe('int16');
+      expect(reg?.scale).toBe(0.1);
+      expect(reg?.unit).toBe('℃');
+      expect(reg?.access).toBe('ro');
+    }
+    const nOut = byAddr.get(0x0059)!;
+    expect(decodeRegisterValue(nOut, [253]).displayValue).toBe('25.3 ℃');
+    expect(decodeRegisterValue(nOut, [0xffce]).displayValue).toBe('-5.0 ℃');
+  });
 });
 
 describe('Modbus RTU CRC & framing', () => {
