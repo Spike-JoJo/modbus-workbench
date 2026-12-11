@@ -821,7 +821,7 @@
     {
       "id": "p108_accu_mode",
       "code": "P108",
-      "name": "ACCU 重映射模式切换",
+      "name": "ACCU / 地锁重映射模式切换",
       "group": "control_and_mode",
       "address": 107,
       "length": 1,
@@ -829,9 +829,14 @@
       "writeFunc": 6,
       "access": "rw",
       "dataType": "uint16",
-      "enumMap": { "0": "常规模式 (accu_mode=0)", "1": "ACCU 模式 (accu_mode=1)" },
+      "enumMap": {
+        "0": "常规模式 (accu_mode=0)",
+        "1": "ACCU 模式 (accu_mode=1)",
+        "2": "开启地锁模式 (glock_mode=1, 需 AEV_USE_GLOCK=1)",
+        "3": "关闭地锁模式 (glock_mode=0, 需 AEV_USE_GLOCK=1)"
+      },
       "modeTag": "common",
-      "description": "切换 0x0000–0x001B 映射布局；RN8209C 校表需设为 0"
+      "description": "切换 0x0000–0x001B 映射布局或地锁串口复用（写 2/3 控制地锁，读回 2 表示地锁已启用）；RN8209C 校表需设为 0"
     },
     {
       "id": "p106_chg_ctrl",
