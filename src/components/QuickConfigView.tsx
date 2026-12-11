@@ -13,6 +13,7 @@ import {
   Server,
   Table2,
   UploadCloud,
+  Wifi,
   Wrench,
   Zap,
 } from 'lucide-react';
@@ -53,6 +54,8 @@ function renderSectionIcon(icon?: QuickSectionIcon) {
       return <Server size={15} />;
     case 'ethernet':
       return <Network size={15} />;
+    case 'wifi':
+      return <Wifi size={15} />;
     case 'cellular':
       return <Radio size={15} />;
     case 'gauge':
@@ -97,6 +100,9 @@ function getStatusTone(regId: string, rt?: RegisterRuntimeValue): 'ok' | 'warn' 
   if (regId === 'rn_error') {
     if (rt.editValue === '0') return 'ok';
     if (rt.editValue !== '') return 'err';
+  }
+  if (regId === 'p098_alarm' && rt.rawRegs.length > 0) {
+    return rt.rawRegs[0] === 0 ? 'ok' : 'err';
   }
   return 'muted';
 }
@@ -227,6 +233,17 @@ export function QuickConfigView({
     const effectiveWriteValue =
       isEthDhcpReg && draft === '0' ? '65280' : draft;
 
+    const roTone = !canWrite ? getStatusTone(reg.id, rt) : 'muted';
+    const roBoxClass = [
+      'quick-ro-box',
+      'mono',
+      reg.dataType === 'bitmask' ? 'quick-ro-wrap' : '',
+      roTone === 'ok' ? 'quick-ro-ok' : '',
+      roTone === 'err' ? 'quick-ro-err' : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+
     return (
       <div key={reg.id} className={rowClasses}>
         <div className="quick-field-head">
@@ -262,7 +279,7 @@ export function QuickConfigView({
 
         <div className="quick-field-controls">
           {!canWrite ? (
-            <div className="quick-ro-box mono">
+            <div className={roBoxClass} title={rt?.displayValue}>
               {rt?.error ? '读取失败' : rt ? rt.displayValue : '—'}
             </div>
           ) : isEthDhcpReg ? (
@@ -365,7 +382,10 @@ export function QuickConfigView({
             <RefreshCw size={11} />
           </button>
         </div>
-        <div className={`kpi-value mono ${fb?.changed ? 'val-changed' : ''}`}>
+        <div
+          className={`kpi-value mono ${fb?.changed ? 'val-changed' : ''}`}
+          title={rt?.error ?? rt?.displayValue}
+        >
           {rt?.error ? <span className="val-err">失败</span> : rt ? rt.displayValue : '—'}
         </div>
         <div className="kpi-meta">

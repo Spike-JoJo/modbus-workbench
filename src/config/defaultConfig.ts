@@ -27,6 +27,35 @@ function mergeDefaultQuickMeta(config: ProtocolConfig): ProtocolConfig {
     if (matched.length > 0) {
       next = { ...next, quickSections: matched };
     }
+  } else if (config.quickSections && def.quickSections) {
+    const merged = [...config.quickSections];
+    const existingIds = new Set(merged.map((s) => s.id));
+    let changed = false;
+
+    def.quickSections.forEach((sec, defIdx) => {
+      if (existingIds.has(sec.id)) return;
+      const registerIds = sec.registerIds.filter((id) => regIdSet.has(id));
+      if (registerIds.length === 0) return;
+      const kpiRegisterIds = sec.kpiRegisterIds?.filter((id) => regIdSet.has(id));
+      const newSec = { ...sec, kpiRegisterIds, registerIds };
+
+      // 尽量插在默认顺序中前一个已存在分区的后面
+      let insertAt = merged.length;
+      for (let i = defIdx - 1; i >= 0; i--) {
+        const prevIdx = merged.findIndex((s) => s.id === def.quickSections![i].id);
+        if (prevIdx !== -1) {
+          insertAt = prevIdx + 1;
+          break;
+        }
+      }
+      merged.splice(insertAt, 0, newSec);
+      existingIds.add(sec.id);
+      changed = true;
+    });
+
+    if (changed) {
+      next = { ...next, quickSections: merged };
+    }
   }
 
   if (!config.quickActionIds && def.quickActionIds) {

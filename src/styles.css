@@ -933,6 +933,12 @@ body,
   border: 1px solid rgba(34, 197, 94, 0.35);
 }
 
+.quick-icon-wifi {
+  background: rgba(14, 165, 233, 0.18);
+  color: #38bdf8;
+  border: 1px solid rgba(14, 165, 233, 0.35);
+}
+
 .quick-icon-cellular {
   background: rgba(168, 85, 247, 0.18);
   color: #c084fc;
@@ -1191,6 +1197,23 @@ body,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.quick-ro-wrap {
+  white-space: normal;
+  word-break: break-word;
+}
+
+.quick-ro-ok {
+  border-color: rgba(34, 197, 94, 0.45);
+  background: rgba(34, 197, 94, 0.08);
+  color: #86efac;
+}
+
+.quick-ro-err {
+  border-color: rgba(239, 68, 68, 0.55);
+  background: rgba(239, 68, 68, 0.12);
+  color: #fca5a5;
 }
 
 .quick-segment {

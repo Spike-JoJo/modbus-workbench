@@ -86,6 +86,22 @@
       ]
     },
     {
+      "id": "status_monitor",
+      "title": "状态监测",
+      "subtitle": "枪温度、继电器温度与系统故障代码实时监测",
+      "icon": "gauge",
+      "modes": ["standard"],
+      "kpiRegisterIds": [
+        "p407_gun_temp",
+        "p090_temp_n_out"
+      ],
+      "registerIds": [
+        "p407_gun_temp",
+        "p090_temp_n_out",
+        "p098_alarm"
+      ]
+    },
+    {
       "id": "platform_server",
       "title": "平台服务器配置",
       "subtitle": "主服务器连接模式（IP / 域名）与地址端口",
@@ -110,6 +126,17 @@
         "p259_eth_gw",
         "p261_eth_mask",
         "p263_eth_mac"
+      ]
+    },
+    {
+      "id": "wifi_config",
+      "title": "WiFi 配置",
+      "subtitle": "无线网络 SSID 与连接密码",
+      "icon": "wifi",
+      "modes": ["standard"],
+      "registerIds": [
+        "p109_wifi_ssid",
+        "p125_wifi_pwd"
       ]
     },
     {
@@ -692,7 +719,7 @@
     {
       "id": "p090_temp_n_out",
       "code": "P090",
-      "name": "N_OUT 温度",
+      "name": "继电器温度 (N_OUT)",
       "group": "realtime_and_diag",
       "address": 89,
       "length": 1,

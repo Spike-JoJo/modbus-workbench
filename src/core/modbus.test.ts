@@ -74,6 +74,28 @@ describe('aevac-rtx5 default config', () => {
     expect(decodeRegisterValue(nOut, [253]).displayValue).toBe('25.3 ℃');
     expect(decodeRegisterValue(nOut, [0xffce]).displayValue).toBe('-5.0 ℃');
   });
+
+  it('includes WiFi config and status monitor sections in standard quick mode', () => {
+    const res = validateProtocolConfig(defaultJson);
+    expect(res.valid).toBe(true);
+    const stdSections = (res.config!.quickSections ?? []).filter((s) =>
+      s.modes?.includes('standard')
+    );
+    const byId = new Map(stdSections.map((s) => [s.id, s]));
+
+    const wifiSec = byId.get('wifi_config');
+    expect(wifiSec).toBeDefined();
+    expect(wifiSec?.registerIds).toEqual(['p109_wifi_ssid', 'p125_wifi_pwd']);
+
+    const monitorSec = byId.get('status_monitor');
+    expect(monitorSec).toBeDefined();
+    expect(monitorSec?.kpiRegisterIds).toEqual(['p407_gun_temp', 'p090_temp_n_out']);
+    expect(monitorSec?.registerIds).toEqual([
+      'p407_gun_temp',
+      'p090_temp_n_out',
+      'p098_alarm',
+    ]);
+  });
 });
 
 describe('Modbus RTU CRC & framing', () => {
