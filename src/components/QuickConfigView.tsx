@@ -85,8 +85,17 @@ function getStatusTone(regId: string, rt?: RegisterRuntimeValue): 'ok' | 'warn' 
   }
   if (regId === 'p056_rssi') {
     const n = Number(rt.editValue);
-    if (!Number.isNaN(n) && n >= 15 && n <= 31) return 'ok';
-    if (!Number.isNaN(n) && n > 0 && n < 15) return 'warn';
+    if (!Number.isNaN(n)) {
+      if (n < 0) {
+        // WiFi RSSI (dBm 负值)
+        if (n >= -70) return 'ok';
+        if (n >= -85) return 'warn';
+        return 'err';
+      }
+      // 4G CSQ (正值 1..31)
+      if (n >= 15 && n <= 31) return 'ok';
+      if (n > 0 && n < 15) return 'warn';
+    }
   }
   if (regId === 'accu_p015_chg_state') {
     if (rt.editValue === '2') return 'ok';

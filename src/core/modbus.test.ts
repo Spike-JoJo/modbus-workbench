@@ -89,12 +89,23 @@ describe('aevac-rtx5 default config', () => {
 
     const monitorSec = byId.get('status_monitor');
     expect(monitorSec).toBeDefined();
-    expect(monitorSec?.kpiRegisterIds).toEqual(['p407_gun_temp', 'p090_temp_n_out']);
+    expect(monitorSec?.kpiRegisterIds).toEqual(['p407_gun_temp', 'p090_temp_n_out', 'p099_cp_vol']);
     expect(monitorSec?.registerIds).toEqual([
       'p407_gun_temp',
       'p090_temp_n_out',
+      'p099_cp_vol',
       'p098_alarm',
     ]);
+  });
+
+  it('decodes P056 RSSI as signed int16 for both WiFi dBm and 4G CSQ', () => {
+    const res = validateProtocolConfig(defaultJson);
+    expect(res.valid).toBe(true);
+    const rssi = res.config!.registers.find((r) => r.id === 'p056_rssi');
+    expect(rssi?.address).toBe(0x0037);
+    expect(rssi?.dataType).toBe('int16');
+    expect(decodeRegisterValue(rssi!, [65490]).displayValue).toBe('-46');
+    expect(decodeRegisterValue(rssi!, [24]).displayValue).toBe('24');
   });
 });
 

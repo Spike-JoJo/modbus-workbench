@@ -13,6 +13,28 @@ function mergeDefaultQuickMeta(config: ProtocolConfig): ProtocolConfig {
   const regIdSet = new Set(config.registers.map((r) => r.id));
 
   let next = config;
+
+  // 兼容旧缓存：将内置 p056_rssi 从 uint16 修正为有符号 int16（兼容 4G/WiFi RSSI）
+  const defRssi = def.registers.find((r) => r.id === 'p056_rssi');
+  if (defRssi) {
+    let regPatched = false;
+    const patchedRegs = next.registers.map((r) => {
+      if (r.id === 'p056_rssi' && r.address === defRssi.address && r.dataType === 'uint16') {
+        regPatched = true;
+        return {
+          ...r,
+          name: defRssi.name,
+          dataType: defRssi.dataType,
+          description: defRssi.description,
+        };
+      }
+      return r;
+    });
+    if (regPatched) {
+      next = { ...next, registers: patchedRegs };
+    }
+  }
+
   const hasValidModeQuick =
     Boolean(config.quickSections?.some((sec) => sec.modes && sec.modes.length > 0)) &&
     !config.quickSections?.some((sec) => sec.modes?.includes('all' as never));
@@ -28,9 +50,31 @@ function mergeDefaultQuickMeta(config: ProtocolConfig): ProtocolConfig {
       next = { ...next, quickSections: matched };
     }
   } else if (config.quickSections && def.quickSections) {
-    const merged = [...config.quickSections];
+    const merged = config.quickSections.map((sec) => {
+      // 兼容旧缓存：向已存在的内置 status_monitor 补齐新增的 p099_cp_vol
+      if (sec.id === 'status_monitor' && regIdSet.has('p099_cp_vol') && !sec.registerIds.includes('p099_cp_vol')) {
+        const defMonitor = def.quickSections!.find((d) => d.id === 'status_monitor');
+        const nextKpis = sec.kpiRegisterIds?.includes('p099_cp_vol')
+          ? sec.kpiRegisterIds
+          : [...(sec.kpiRegisterIds ?? []), 'p099_cp_vol'];
+        const alarmIdx = sec.registerIds.indexOf('p098_alarm');
+        const nextRegs = [...sec.registerIds];
+        if (alarmIdx !== -1) {
+          nextRegs.splice(alarmIdx, 0, 'p099_cp_vol');
+        } else {
+          nextRegs.push('p099_cp_vol');
+        }
+        return {
+          ...sec,
+          subtitle: defMonitor?.subtitle ?? sec.subtitle,
+          kpiRegisterIds: nextKpis,
+          registerIds: nextRegs,
+        };
+      }
+      return sec;
+    });
     const existingIds = new Set(merged.map((s) => s.id));
-    let changed = false;
+    let changed = merged.some((s, idx) => s !== config.quickSections![idx]);
 
     def.quickSections.forEach((sec, defIdx) => {
       if (existingIds.has(sec.id)) return;

@@ -88,16 +88,18 @@
     {
       "id": "status_monitor",
       "title": "状态监测",
-      "subtitle": "枪温度、继电器温度与系统故障代码实时监测",
+      "subtitle": "枪温度、继电器温度、CP 采样电压与系统故障代码实时监测",
       "icon": "gauge",
       "modes": ["standard"],
       "kpiRegisterIds": [
         "p407_gun_temp",
-        "p090_temp_n_out"
+        "p090_temp_n_out",
+        "p099_cp_vol"
       ],
       "registerIds": [
         "p407_gun_temp",
         "p090_temp_n_out",
+        "p099_cp_vol",
         "p098_alarm"
       ]
     },
@@ -566,14 +568,15 @@
     {
       "id": "p056_rssi",
       "code": "P056",
-      "name": "4G 信号强度 (RSSI)",
+      "name": "信号强度 (4G/WiFi RSSI)",
       "group": "realtime_and_diag",
       "address": 55,
       "length": 1,
       "readFunc": 3,
       "access": "ro",
-      "dataType": "uint16",
-      "modeTag": "common"
+      "dataType": "int16",
+      "modeTag": "common",
+      "description": "有符号 16 位整型：4G 为 CSQ 正值，WiFi 为 dBm 负值"
     },
     {
       "id": "p057_net_link",
