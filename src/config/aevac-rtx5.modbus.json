@@ -833,10 +833,14 @@
         "0": "常规模式 (accu_mode=0)",
         "1": "ACCU 模式 (accu_mode=1)",
         "2": "开启地锁模式 (glock_mode=1, 需 AEV_USE_GLOCK=1)",
-        "3": "关闭地锁模式 (glock_mode=0, 需 AEV_USE_GLOCK=1)"
+        "3": "关闭地锁模式 (glock_mode=0, 需 AEV_USE_GLOCK=1)",
+        "16": "转发 4G 串口 (0x10, 调试口切 115200, 需 AEV_USE_UART_FORWARD=1)",
+        "17": "转发 BT 串口 (0x11, 调试口切 115200, 需 AEV_USE_UART_FORWARD=1)",
+        "18": "转发 RCD 串口 (0x12, 预留/当前未映射)",
+        "19": "转发电表串口 (0x13, 调试口波特率不变, 需 AEV_USE_UART_FORWARD=1)"
       },
       "modeTag": "common",
-      "description": "切换 0x0000–0x001B 映射布局或地锁串口复用（写 2/3 控制地锁，读回 2 表示地锁已启用）；RN8209C 校表需设为 0"
+      "description": "切换 0x0000–0x001B 映射布局、地锁串口复用（写 2/3 控制地锁，读回 2 表示地锁已启用）或测试串口转发（0x10–0x13，仅本次上电生效、重启失效；4G/BT 切换调试口至 115200，电表保持原波特率，RCD 预留）；RN8209C 校表需设为 0"
     },
     {
       "id": "p106_chg_ctrl",
