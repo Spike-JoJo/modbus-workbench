@@ -1,13 +1,37 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Download, Pause, Play, Send, Trash2 } from 'lucide-react';
+import {
+  Copy,
+  Download,
+  Pause,
+  Play,
+  Radio,
+  RefreshCw,
+  Send,
+  SlidersHorizontal,
+  Square,
+  Trash2,
+} from 'lucide-react';
 import { parseAnsiText, stripAnsi } from '../core/ansiParser';
+import {
+  DEFAULT_STANDALONE_API_URL,
+  getDisplayApiOrigin,
+} from '../core/logRelayClient';
 import { bytesToHex } from '../core/modbusRtu';
+import type { LogRelayBindHost, LogRelayConfig, LogRelayUiState } from '../types/logRelay';
 import type { LogEntry, ModbusPacketEntry } from '../types/serial';
 
 interface LogMonitorViewProps {
   logs: LogEntry[];
   packets: ModbusPacketEntry[];
   connected: boolean;
+  relayConfig: LogRelayConfig;
+  relayUi: LogRelayUiState;
+  onRelayConfigChange: (partial: Partial<LogRelayConfig>) => void;
+  onStartRelay: () => void;
+  onStopRelay: () => void;
+  onRefreshRelay: () => void;
+  onClearRelayBuffer: () => void;
+  onNotify: (msg: string) => void;
   onClearLogs: () => void;
   onClearPackets: () => void;
   onSendRawText: (text: string) => Promise<void>;
@@ -33,6 +57,14 @@ export function LogMonitorView({
   logs,
   packets,
   connected,
+  relayConfig,
+  relayUi,
+  onRelayConfigChange,
+  onStartRelay,
+  onStopRelay,
+  onRefreshRelay,
+  onClearRelayBuffer,
+  onNotify,
   onClearLogs,
   onClearPackets,
   onSendRawText,
@@ -44,9 +76,43 @@ export function LogMonitorView({
   const [autoScroll, setAutoScroll] = useState(true);
   const [sendInput, setSendInput] = useState('');
   const [appendCrlf, setAppendCrlf] = useState(true);
+  const [relaySettingsOpen, setRelaySettingsOpen] = useState(false);
+  const [portInput, setPortInput] = useState(String(relayConfig.port));
 
   const logEndRef = useRef<HTMLDivElement | null>(null);
   const pktEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setPortInput(String(relayConfig.port));
+  }, [relayConfig.port]);
+
+  const activeHost = relayUi.status.running ? relayUi.status.host : relayConfig.host;
+  const activePort = relayUi.status.running ? relayUi.status.port : relayConfig.port;
+  const connectHost = activeHost === '0.0.0.0' ? '127.0.0.1' : activeHost;
+  const tcpListenCmd = `nc ${connectHost} ${activePort}`;
+  const apiOrigin = getDisplayApiOrigin(relayConfig.apiBaseUrl);
+  const httpStreamCmd = `curl -N ${apiOrigin}/api/log-relay/stream`;
+  const httpRecentCmd = `curl "${apiOrigin}/api/log-relay/recent?limit=100"`;
+
+  const copyCommand = async (cmd: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(cmd);
+      onNotify(`已复制${label}：${cmd}`);
+    } catch {
+      onNotify(`复制失败，请手动复制：${cmd}`);
+    }
+  };
+
+  const commitPortInput = () => {
+    const parsed = Number(portInput.trim());
+    if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535) {
+      if (parsed !== relayConfig.port) {
+        onRelayConfigChange({ port: parsed });
+      }
+    } else {
+      setPortInput(String(relayConfig.port));
+    }
+  };
 
   const filteredLogs = useMemo(() => {
     const kw = keyword.trim().toLowerCase();
@@ -157,6 +223,253 @@ export function LogMonitorView({
               清空
             </button>
           </div>
+        </div>
+
+        {/* 串口日志端口转发栏 */}
+        <div className="log-relay-bar">
+          <div className="log-relay-row">
+            <div className="toolbar-group">
+              <span
+                className={`relay-dot ${
+                  relayUi.status.running ? 'running' : !relayUi.available && !relayUi.checking ? 'offline' : ''
+                }`}
+              />
+              <span className="log-relay-title">日志端口转发</span>
+              <span className="log-relay-addr mono">
+                {relayConfig.host}:
+                <input
+                  type="number"
+                  min={1}
+                  max={65535}
+                  className="input input-sm mono"
+                  style={{ width: 74 }}
+                  disabled={relayUi.status.running || relayUi.busy}
+                  value={portInput}
+                  onChange={(e) => {
+                    setPortInput(e.target.value);
+                    const n = Number(e.target.value);
+                    if (Number.isInteger(n) && n >= 1 && n <= 65535) {
+                      onRelayConfigChange({ port: n });
+                    }
+                  }}
+                  onBlur={commitPortInput}
+                  title={relayUi.status.running ? '停止转发后可修改监听端口' : 'TCP 转发端口 (1–65535)'}
+                />
+              </span>
+
+              {!relayUi.status.running ? (
+                <button
+                  className="btn btn-xs btn-primary"
+                  disabled={relayUi.busy || !relayUi.available}
+                  onClick={onStartRelay}
+                  title={
+                    relayUi.available
+                      ? '开启本地 TCP 日志广播端口，外部任务可并发监听'
+                      : '未检测到本地转发服务，请展开设置查看启动方法'
+                  }
+                >
+                  <Radio size={12} />
+                  {relayUi.busy ? '启动中...' : '开启转发'}
+                </button>
+              ) : (
+                <button
+                  className="btn btn-xs btn-danger"
+                  disabled={relayUi.busy}
+                  onClick={onStopRelay}
+                >
+                  <Square size={11} />
+                  {relayUi.busy ? '停止中...' : '停止转发'}
+                </button>
+              )}
+
+              {relayUi.status.running && (
+                <>
+                  <span className="badge badge-rw" title="TCP 端口监听中">
+                    监听中 :{relayUi.status.port}
+                  </span>
+                  <span
+                    className="log-relay-meta mono"
+                    title={`TCP 客户端 ${relayUi.status.tcpClientCount}，HTTP 流客户端 ${relayUi.status.httpClientCount}`}
+                  >
+                    {relayUi.status.clientCount} 客户端 · {relayUi.status.forwardedCount} 行
+                  </span>
+                  <button
+                    className="btn btn-xs"
+                    onClick={() => void copyCommand(tcpListenCmd, '监听命令')}
+                    title={`复制命令：${tcpListenCmd}`}
+                  >
+                    <Copy size={12} />
+                    复制监听命令
+                  </button>
+                </>
+              )}
+
+              {!relayUi.status.running && !relayUi.checking && !relayUi.available && (
+                <>
+                  <span className="badge badge-wo">未检测到转发服务</span>
+                  <button className="btn btn-xs" onClick={onRefreshRelay} title="重新检测本地转发服务">
+                    <RefreshCw size={12} />
+                    重试
+                  </button>
+                </>
+              )}
+            </div>
+
+            <div className="toolbar-group">
+              <button
+                className={`btn btn-xs ${relaySettingsOpen ? 'btn-primary' : ''}`}
+                onClick={() => setRelaySettingsOpen((v) => !v)}
+                title="配置转发格式、监听地址与外部连接命令"
+              >
+                <SlidersHorizontal size={12} />
+                转发设置
+              </button>
+            </div>
+          </div>
+
+          {relayUi.error && <div className="log-relay-error">{relayUi.error}</div>}
+
+          {relaySettingsOpen && (
+            <div className="log-relay-panel">
+              <div className="log-relay-panel-row">
+                <label className="log-relay-field">
+                  监听地址
+                  <select
+                    className="select select-sm mono"
+                    disabled={relayUi.status.running}
+                    value={relayConfig.host}
+                    onChange={(e) => onRelayConfigChange({ host: e.target.value as LogRelayBindHost })}
+                  >
+                    <option value="127.0.0.1">仅本机 (127.0.0.1)</option>
+                    <option value="0.0.0.0">局域网 (0.0.0.0)</option>
+                  </select>
+                </label>
+
+                <label className="log-relay-field">
+                  新连接回放
+                  <select
+                    className="select select-sm"
+                    disabled={relayUi.status.running}
+                    value={relayConfig.replayLines}
+                    onChange={(e) => onRelayConfigChange({ replayLines: Number(e.target.value) })}
+                  >
+                    <option value={0}>不回放 (仅实时)</option>
+                    <option value={50}>最近 50 行</option>
+                    <option value={200}>最近 200 行</option>
+                  </select>
+                </label>
+
+                {relayUi.available && (
+                  <button
+                    className="btn btn-xs"
+                    disabled={relayUi.status.recentCount === 0}
+                    onClick={onClearRelayBuffer}
+                    title="清空服务端最近日志缓存"
+                  >
+                    <Trash2 size={11} />
+                    清空缓存 ({relayUi.status.recentCount})
+                  </button>
+                )}
+              </div>
+
+              <div className="log-relay-panel-row">
+                <label className="log-relay-check">
+                  <input
+                    type="checkbox"
+                    checked={relayConfig.includeTimestamp}
+                    onChange={(e) => onRelayConfigChange({ includeTimestamp: e.target.checked })}
+                  />
+                  附带时间戳
+                </label>
+                <label className="log-relay-check">
+                  <input
+                    type="checkbox"
+                    checked={relayConfig.stripAnsi}
+                    onChange={(e) => onRelayConfigChange({ stripAnsi: e.target.checked })}
+                  />
+                  去除 ANSI 转义码
+                </label>
+                <label className="log-relay-check">
+                  <input
+                    type="checkbox"
+                    checked={relayConfig.includeParseFail}
+                    onChange={(e) => onRelayConfigChange({ includeParseFail: e.target.checked })}
+                  />
+                  包含未解析数据
+                </label>
+                <label className="log-relay-check">
+                  <input
+                    type="checkbox"
+                    checked={relayConfig.includeSystem}
+                    onChange={(e) => onRelayConfigChange({ includeSystem: e.target.checked })}
+                  />
+                  包含系统提示
+                </label>
+              </div>
+
+              <div className="log-relay-panel-row">
+                <label className="log-relay-field" style={{ flex: 1, minWidth: 260 }}>
+                  转发服务地址
+                  <input
+                    className="input input-sm mono"
+                    style={{ flex: 1 }}
+                    placeholder="留空 = 自动使用本地 Vite 内置服务；静态页面可填 http://127.0.0.1:5179"
+                    value={relayConfig.apiBaseUrl}
+                    onChange={(e) => onRelayConfigChange({ apiBaseUrl: e.target.value })}
+                  />
+                </label>
+                {!relayUi.available && relayConfig.apiBaseUrl !== DEFAULT_STANDALONE_API_URL && (
+                  <button
+                    className="btn btn-xs"
+                    onClick={() => onRelayConfigChange({ apiBaseUrl: DEFAULT_STANDALONE_API_URL })}
+                  >
+                    填入本地 5179
+                  </button>
+                )}
+                <button
+                  className="btn btn-xs"
+                  onClick={() => void copyCommand('npm run log-relay', '启动命令')}
+                  title="静态部署或 GitHub Pages 访问时，可在本地终端启动独立转发服务"
+                >
+                  <Copy size={11} />
+                  复制 npm run log-relay
+                </button>
+              </div>
+
+              <div className="log-relay-cmds">
+                <div className="log-relay-cmd-item">
+                  <span className="log-relay-cmd-label">TCP 实时监听</span>
+                  <code className="mono">{tcpListenCmd}</code>
+                  <button
+                    className="btn btn-xs"
+                    onClick={() => void copyCommand(tcpListenCmd, 'TCP 监听命令')}
+                  >
+                    <Copy size={11} />
+                  </button>
+                </div>
+                <div className="log-relay-cmd-item">
+                  <span className="log-relay-cmd-label">HTTP 实时流</span>
+                  <code className="mono">{httpStreamCmd}</code>
+                  <button
+                    className="btn btn-xs"
+                    onClick={() => void copyCommand(httpStreamCmd, 'HTTP 流命令')}
+                  >
+                    <Copy size={11} />
+                  </button>
+                </div>
+                <div className="log-relay-cmd-item">
+                  <span className="log-relay-cmd-label">拉取最近日志</span>
+                  <code className="mono">{httpRecentCmd}</code>
+                  <button
+                    className="btn btn-xs"
+                    onClick={() => void copyCommand(httpRecentCmd, '缓存读取命令')}
+                  >
+                    <Copy size={11} />
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="log-stream">

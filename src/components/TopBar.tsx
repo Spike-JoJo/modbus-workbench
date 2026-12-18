@@ -14,6 +14,9 @@ interface TopBarProps {
   onConnectMock: () => void;
   onDisconnect: () => void;
   parseFailCount: number;
+  relayRunning?: boolean;
+  relayPort?: number;
+  relayClientCount?: number;
   protocolName: string;
 }
 
@@ -30,6 +33,9 @@ export function TopBar({
   onConnectMock,
   onDisconnect,
   parseFailCount,
+  relayRunning = false,
+  relayPort = 19000,
+  relayClientCount = 0,
   protocolName,
 }: TopBarProps) {
   const dotClass = !serialState.connected
@@ -68,6 +74,14 @@ export function TopBar({
           >
             <Terminal size={14} />
             串口日志与报文
+            {relayRunning && (
+              <span
+                className="badge-relay-live"
+                title={`日志转发运行中：端口 ${relayPort}，当前 ${relayClientCount} 个监听客户端`}
+              >
+                :{relayPort}
+              </span>
+            )}
             {parseFailCount > 0 && <span className="badge-count">{parseFailCount}</span>}
           </button>
         </nav>

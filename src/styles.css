@@ -702,6 +702,151 @@ body,
   border-top: 1px solid var(--border);
 }
 
+/* Serial Log Port Relay Bar */
+.badge-relay-live {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-family: var(--mono);
+  font-weight: 600;
+  background: rgba(34, 197, 94, 0.22);
+  color: #4ade80;
+  border: 1px solid rgba(34, 197, 94, 0.45);
+}
+
+.nav-tab.active .badge-relay-live {
+  background: rgba(15, 23, 42, 0.35);
+  color: #bbf7d0;
+  border-color: rgba(187, 247, 208, 0.45);
+}
+
+.log-relay-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--bg-panel-2);
+  border-bottom: 1px solid var(--border);
+}
+
+.log-relay-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.relay-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-dim);
+  flex-shrink: 0;
+}
+
+.relay-dot.running {
+  background: var(--success);
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.75);
+}
+
+.relay-dot.offline {
+  background: var(--warning);
+}
+
+.log-relay-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.log-relay-addr {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.log-relay-meta {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.log-relay-error {
+  font-size: 11.5px;
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.32);
+  border-radius: 4px;
+  padding: 4px 8px;
+}
+
+.log-relay-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-strong);
+}
+
+.log-relay-panel-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.log-relay-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.log-relay-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.log-relay-cmds {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--bg-root);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 6px 8px;
+}
+
+.log-relay-cmd-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+}
+
+.log-relay-cmd-label {
+  color: var(--text-muted);
+  width: 78px;
+  flex-shrink: 0;
+}
+
+.log-relay-cmd-item code {
+  flex: 1;
+  color: #93c5fd;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .packet-row {
   padding: 6px 10px;
   border-bottom: 1px solid rgba(38, 52, 77, 0.6);

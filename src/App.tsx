@@ -9,8 +9,15 @@ import {
   saveProtocolConfig,
 } from './config/defaultConfig';
 import { decodeRegisterValue, encodeRegisterValue } from './core/dataCodec';
+import {
+  getEmptyRelayStatus,
+  loadLogRelayConfig,
+  LogRelayBridge,
+  saveLogRelayConfig,
+} from './core/logRelayClient';
 import { planBatchReadChunks, planBatchWriteChunks, type BatchWriteItem } from './core/modbusRtu';
 import { SerialModbusManager } from './core/serialManager';
+import type { LogRelayConfig, LogRelayUiState } from './types/logRelay';
 import type { ProtocolConfig, RegisterDef, RegisterFeedback, RegisterRuntimeValue } from './types/protocol';
 import type { LogEntry, ModbusPacketEntry, SerialConnectionState } from './types/serial';
 
@@ -44,12 +51,24 @@ export function App() {
   const [packets, setPackets] = useState<ModbusPacketEntry[]>([]);
   const [parseFailCount, setParseFailCount] = useState(0);
 
+  const [relayConfig, setRelayConfig] = useState<LogRelayConfig>(() => loadLogRelayConfig());
+  const [relayUi, setRelayUi] = useState<LogRelayUiState>(() => ({
+    checking: true,
+    available: false,
+    busy: false,
+    status: getEmptyRelayStatus(loadLogRelayConfig()),
+    error: null,
+  }));
+
   const [busy, setBusy] = useState(false);
   const [polling, setPolling] = useState(false);
   const [pollIntervalMs, setPollIntervalMs] = useState(1000);
   const [toast, setToast] = useState<string | null>(null);
 
   const managerRef = useRef<SerialModbusManager | null>(null);
+  const relayBridgeRef = useRef<LogRelayBridge | null>(null);
+  const relayConfigRef = useRef<LogRelayConfig>(relayConfig);
+  relayConfigRef.current = relayConfig;
   const pollTargetsRef = useRef<RegisterDef[]>([]);
   const pollRunningRef = useRef(false);
   const slaveRef = useRef(slaveAddress);
@@ -128,6 +147,157 @@ export function App() {
     return () => clearTimeout(t);
   }, [toast]);
 
+  // 初始化日志端口转发桥
+  useEffect(() => {
+    const bridge = new LogRelayBridge(relayConfigRef.current, {
+      onPushStats: ({ clientCount, forwardedCount }) => {
+        setRelayUi((prev) => ({
+          ...prev,
+          available: true,
+          error: null,
+          status: {
+            ...prev.status,
+            clientCount,
+            forwardedCount,
+            lastForwardAt: Date.now(),
+          },
+        }));
+      },
+      onPushError: (message) => {
+        setRelayUi((prev) => ({
+          ...prev,
+          error: message,
+        }));
+      },
+    });
+    relayBridgeRef.current = bridge;
+
+    return () => {
+      bridge.dispose();
+      relayBridgeRef.current = null;
+    };
+  }, []);
+
+  const refreshRelayStatus = useCallback(async (apiBaseUrlOverride?: string) => {
+    const bridge = relayBridgeRef.current;
+    if (!bridge) return;
+    const targetApiUrl = apiBaseUrlOverride ?? relayConfigRef.current.apiBaseUrl;
+    const res = await bridge.fetchStatus(targetApiUrl);
+    if (res.available && res.status) {
+      bridge.setActive(res.status.running);
+      setRelayUi((prev) => ({
+        ...prev,
+        checking: false,
+        available: true,
+        status: res.status!,
+        error: res.status!.lastError ?? null,
+      }));
+    } else {
+      bridge.setActive(false);
+      setRelayUi((prev) => ({
+        ...prev,
+        checking: false,
+        available: false,
+        status: { ...prev.status, running: false, clientCount: 0, tcpClientCount: 0, httpClientCount: 0 },
+        error: res.error,
+      }));
+    }
+  }, []);
+
+  useEffect(() => {
+    relayBridgeRef.current?.setConfig(relayConfig);
+  }, [relayConfig]);
+
+  useEffect(() => {
+    setRelayUi((prev) => ({ ...prev, checking: true }));
+    void refreshRelayStatus(relayConfig.apiBaseUrl);
+  }, [relayConfig.apiBaseUrl, refreshRelayStatus]);
+
+  useEffect(() => {
+    if (activeTab !== 'logs' && !relayUi.status.running) return;
+    void refreshRelayStatus();
+    const timer = setInterval(() => {
+      void refreshRelayStatus();
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [activeTab, relayUi.status.running, refreshRelayStatus]);
+
+  const handleRelayConfigChange = useCallback(
+    (partial: Partial<LogRelayConfig>) => {
+      setRelayConfig((prev) => {
+        const next: LogRelayConfig = { ...prev, ...partial };
+        saveLogRelayConfig(next);
+        relayBridgeRef.current?.setConfig(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleStartRelay = useCallback(
+    async (overrideConfig?: LogRelayConfig) => {
+      const bridge = relayBridgeRef.current;
+      if (!bridge) return;
+      const cfg = overrideConfig ?? relayConfigRef.current;
+      if (!Number.isInteger(cfg.port) || cfg.port < 1 || cfg.port > 65535) {
+        showToast('端口号必须是 1–65535 之间的整数');
+        return;
+      }
+
+      setRelayUi((prev) => ({ ...prev, busy: true, error: null }));
+      try {
+        const status = await bridge.start(cfg);
+        setRelayUi({
+          checking: false,
+          available: true,
+          busy: false,
+          status,
+          error: null,
+        });
+        showToast(`日志转发已开启：${status.host}:${status.port}`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setRelayUi((prev) => ({ ...prev, busy: false, error: msg }));
+        showToast(`开启日志转发失败：${msg}`);
+      }
+    },
+    [showToast]
+  );
+
+  const handleStopRelay = useCallback(async () => {
+    const bridge = relayBridgeRef.current;
+    if (!bridge) return;
+    setRelayUi((prev) => ({ ...prev, busy: true, error: null }));
+    try {
+      const status = await bridge.stop(relayConfigRef.current.apiBaseUrl);
+      setRelayUi((prev) => ({
+        ...prev,
+        checking: false,
+        available: true,
+        busy: false,
+        status,
+        error: null,
+      }));
+      showToast('已停止日志端口转发');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setRelayUi((prev) => ({ ...prev, busy: false, error: msg }));
+      showToast(`停止日志转发失败：${msg}`);
+    }
+  }, [showToast]);
+
+  const handleClearRelayBuffer = useCallback(async () => {
+    const bridge = relayBridgeRef.current;
+    if (!bridge) return;
+    try {
+      const status = await bridge.clearRemoteBuffer(relayConfigRef.current.apiBaseUrl);
+      setRelayUi((prev) => ({ ...prev, status }));
+      showToast('已清空转发缓存日志');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    }
+  }, [showToast]);
+
   // 初始化串口管理器
   useEffect(() => {
     const mgr = new SerialModbusManager({
@@ -142,6 +312,7 @@ export function App() {
           const next = [...prev, entry];
           return next.length > MAX_LOGS ? next.slice(next.length - MAX_LOGS) : next;
         });
+        relayBridgeRef.current?.enqueue(entry);
         if (entry.source === 'parse_fail') {
           setParseFailCount((c) => c + 1);
         }
@@ -528,6 +699,9 @@ export function App() {
         onConnectMock={() => void handleConnectMock()}
         onDisconnect={() => void handleDisconnect()}
         parseFailCount={parseFailCount}
+        relayRunning={relayUi.status.running}
+        relayPort={relayUi.status.port}
+        relayClientCount={relayUi.status.clientCount}
         protocolName={config.protocolName}
       />
 
@@ -589,6 +763,14 @@ export function App() {
           logs={logs}
           packets={packets}
           connected={serialState.connected}
+          relayConfig={relayConfig}
+          relayUi={relayUi}
+          onRelayConfigChange={handleRelayConfigChange}
+          onStartRelay={() => void handleStartRelay()}
+          onStopRelay={() => void handleStopRelay()}
+          onRefreshRelay={() => void refreshRelayStatus()}
+          onClearRelayBuffer={() => void handleClearRelayBuffer()}
+          onNotify={showToast}
           onClearLogs={() => {
             setLogs([]);
             setParseFailCount(0);

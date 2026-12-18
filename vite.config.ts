@@ -1,8 +1,9 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import { logRelayVitePlugin } from './server/logRelayVitePlugin.mjs';
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), logRelayVitePlugin()],
   base: './',
   server: {
     port: 5178,
