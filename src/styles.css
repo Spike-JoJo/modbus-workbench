@@ -847,6 +847,27 @@ body,
   white-space: nowrap;
 }
 
+.auth-pill {
+  color: var(--text-muted);
+  border-color: var(--border);
+  background: transparent;
+}
+
+.auth-pill:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.auth-pill.unlocked {
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.auth-modal-card {
+  width: 390px;
+}
+
 .packet-row {
   padding: 6px 10px;
   border-bottom: 1px solid rgba(38, 52, 77, 0.6);

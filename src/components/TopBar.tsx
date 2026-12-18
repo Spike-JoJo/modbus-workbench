@@ -1,4 +1,4 @@
-import { Activity, Cpu, Plug, PlugZap, Settings2, Terminal } from 'lucide-react';
+import { Activity, Cpu, Lock, Plug, PlugZap, Settings2, Terminal, Unlock } from 'lucide-react';
 import type { SerialConnectionState } from '../types/serial';
 
 export type ActiveTab = 'workbench' | 'config' | 'logs';
@@ -14,6 +14,10 @@ interface TopBarProps {
   onConnectMock: () => void;
   onDisconnect: () => void;
   parseFailCount: number;
+  isLocal: boolean;
+  canEditConfig: boolean;
+  onRequestUnlockConfig: () => void;
+  onLockConfig: () => void;
   relayRunning?: boolean;
   relayPort?: number;
   relayClientCount?: number;
@@ -33,6 +37,10 @@ export function TopBar({
   onConnectMock,
   onDisconnect,
   parseFailCount,
+  isLocal,
+  canEditConfig,
+  onRequestUnlockConfig,
+  onLockConfig,
   relayRunning = false,
   relayPort = 19000,
   relayClientCount = 0,
@@ -61,13 +69,15 @@ export function TopBar({
             <Activity size={14} />
             工作台
           </button>
-          <button
-            className={`nav-tab ${activeTab === 'config' ? 'active' : ''}`}
-            onClick={() => onTabChange('config')}
-          >
-            <Settings2 size={14} />
-            协议配置
-          </button>
+          {canEditConfig && (
+            <button
+              className={`nav-tab ${activeTab === 'config' ? 'active' : ''}`}
+              onClick={() => onTabChange('config')}
+            >
+              <Settings2 size={14} />
+              协议配置
+            </button>
+          )}
           <button
             className={`nav-tab ${activeTab === 'logs' ? 'active' : ''}`}
             onClick={() => onTabChange('logs')}
@@ -85,6 +95,26 @@ export function TopBar({
             {parseFailCount > 0 && <span className="badge-count">{parseFailCount}</span>}
           </button>
         </nav>
+
+        {!isLocal &&
+          (!canEditConfig ? (
+            <button
+              className="btn btn-xs auth-pill"
+              onClick={onRequestUnlockConfig}
+              title="线上模式默认隐藏协议配置，点击输入管理口令解锁"
+            >
+              <Lock size={12} />
+            </button>
+          ) : (
+            <button
+              className="btn btn-xs auth-pill unlocked"
+              onClick={onLockConfig}
+              title="当前已临时解锁协议配置权限，点击重新锁定"
+            >
+              <Unlock size={12} />
+              锁定配置
+            </button>
+          ))}
       </div>
 
       <div className="topbar-right">

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Lock } from 'lucide-react';
 import { ConfigEditorView } from './components/ConfigEditorView';
 import { LogMonitorView } from './components/LogMonitorView';
 import { TopBar, type ActiveTab } from './components/TopBar';
@@ -8,6 +9,12 @@ import {
   loadSavedProtocolConfig,
   saveProtocolConfig,
 } from './config/defaultConfig';
+import {
+  isLocalEnvironment,
+  loadSessionConfigUnlocked,
+  saveSessionConfigUnlocked,
+  verifyAdminPasscode,
+} from './core/accessControl';
 import { decodeRegisterValue, encodeRegisterValue } from './core/dataCodec';
 import {
   getEmptyRelayStatus,
@@ -25,6 +32,18 @@ const MAX_LOGS = 2000;
 const MAX_PACKETS = 800;
 
 export function App() {
+  const [isLocal] = useState<boolean>(() => isLocalEnvironment());
+  const [sessionUnlocked, setSessionUnlocked] = useState<boolean>(() =>
+    loadSessionConfigUnlocked()
+  );
+  const [unlockModalOpen, setUnlockModalOpen] = useState(false);
+  const [passcodeInput, setPasscodeInput] = useState('');
+  const [passcodeError, setPasscodeError] = useState<string | null>(null);
+  const [verifyingPasscode, setVerifyingPasscode] = useState(false);
+
+  const showLogRelay = isLocal;
+  const canEditConfig = isLocal || sessionUnlocked;
+
   const [config, setConfig] = useState<ProtocolConfig>(() => loadSavedProtocolConfig());
   const [activeTab, setActiveTab] = useState<ActiveTab>('workbench');
   const [slaveAddress, setSlaveAddress] = useState<number>(() => config.defaultSlaveAddress);
@@ -147,8 +166,13 @@ export function App() {
     return () => clearTimeout(t);
   }, [toast]);
 
-  // 初始化日志端口转发桥
+  // 仅在本地调试环境初始化日志端口转发桥
   useEffect(() => {
+    if (!showLogRelay) {
+      setRelayUi((prev) => ({ ...prev, checking: false, available: false }));
+      return;
+    }
+
     const bridge = new LogRelayBridge(relayConfigRef.current, {
       onPushStats: ({ clientCount, forwardedCount }) => {
         setRelayUi((prev) => ({
@@ -176,9 +200,10 @@ export function App() {
       bridge.dispose();
       relayBridgeRef.current = null;
     };
-  }, []);
+  }, [showLogRelay]);
 
   const refreshRelayStatus = useCallback(async (apiBaseUrlOverride?: string) => {
+    if (!showLogRelay) return;
     const bridge = relayBridgeRef.current;
     if (!bridge) return;
     const targetApiUrl = apiBaseUrlOverride ?? relayConfigRef.current.apiBaseUrl;
@@ -202,25 +227,27 @@ export function App() {
         error: res.error,
       }));
     }
-  }, []);
+  }, [showLogRelay]);
 
   useEffect(() => {
     relayBridgeRef.current?.setConfig(relayConfig);
   }, [relayConfig]);
 
   useEffect(() => {
+    if (!showLogRelay) return;
     setRelayUi((prev) => ({ ...prev, checking: true }));
     void refreshRelayStatus(relayConfig.apiBaseUrl);
-  }, [relayConfig.apiBaseUrl, refreshRelayStatus]);
+  }, [showLogRelay, relayConfig.apiBaseUrl, refreshRelayStatus]);
 
   useEffect(() => {
+    if (!showLogRelay) return;
     if (activeTab !== 'logs' && !relayUi.status.running) return;
     void refreshRelayStatus();
     const timer = setInterval(() => {
       void refreshRelayStatus();
     }, 2500);
     return () => clearInterval(timer);
-  }, [activeTab, relayUi.status.running, refreshRelayStatus]);
+  }, [showLogRelay, activeTab, relayUi.status.running, refreshRelayStatus]);
 
   const handleRelayConfigChange = useCallback(
     (partial: Partial<LogRelayConfig>) => {
@@ -341,15 +368,62 @@ export function App() {
   }, []);
 
   const handleConfigChange = (next: ProtocolConfig) => {
+    if (!canEditConfig) {
+      showToast('当前无协议配置修改权限，请先验证管理员口令');
+      return;
+    }
     setConfig(next);
     saveProtocolConfig(next);
   };
 
   const handleResetDefault = () => {
+    if (!canEditConfig) {
+      showToast('当前无协议配置修改权限，请先验证管理员口令');
+      return;
+    }
     const def = getDefaultProtocolConfig();
     handleConfigChange(def);
     setSlaveAddress(def.defaultSlaveAddress);
     showToast('已恢复默认 aevac_rtx5 协议配置');
+  };
+
+  const handleOpenUnlockModal = () => {
+    setPasscodeInput('');
+    setPasscodeError(null);
+    setUnlockModalOpen(true);
+  };
+
+  const handleVerifyPasscode = async () => {
+    if (!passcodeInput.trim()) {
+      setPasscodeError('请输入管理口令');
+      return;
+    }
+    setVerifyingPasscode(true);
+    setPasscodeError(null);
+    try {
+      const ok = await verifyAdminPasscode(passcodeInput);
+      if (!ok) {
+        setPasscodeError('口令不正确，请重试');
+        return;
+      }
+      saveSessionConfigUnlocked(true);
+      setSessionUnlocked(true);
+      setUnlockModalOpen(false);
+      setPasscodeInput('');
+      setActiveTab('config');
+      showToast('已解锁协议配置权限（仅本次会话有效）');
+    } finally {
+      setVerifyingPasscode(false);
+    }
+  };
+
+  const handleLockConfig = () => {
+    saveSessionConfigUnlocked(false);
+    setSessionUnlocked(false);
+    if (activeTab === 'config') {
+      setActiveTab('workbench');
+    }
+    showToast('已锁定协议配置权限');
   };
 
   const handleConnectSerial = async () => {
@@ -680,6 +754,10 @@ export function App() {
   };
 
   const handleTabChange = (tab: ActiveTab) => {
+    if (tab === 'config' && !canEditConfig) {
+      handleOpenUnlockModal();
+      return;
+    }
     setActiveTab(tab);
     if (tab === 'logs') {
       setParseFailCount(0);
@@ -699,7 +777,11 @@ export function App() {
         onConnectMock={() => void handleConnectMock()}
         onDisconnect={() => void handleDisconnect()}
         parseFailCount={parseFailCount}
-        relayRunning={relayUi.status.running}
+        isLocal={isLocal}
+        canEditConfig={canEditConfig}
+        onRequestUnlockConfig={handleOpenUnlockModal}
+        onLockConfig={handleLockConfig}
+        relayRunning={showLogRelay && relayUi.status.running}
         relayPort={relayUi.status.port}
         relayClientCount={relayUi.status.clientCount}
         protocolName={config.protocolName}
@@ -749,7 +831,7 @@ export function App() {
         />
       )}
 
-      {activeTab === 'config' && (
+      {activeTab === 'config' && canEditConfig && (
         <ConfigEditorView
           config={config}
           onConfigChange={handleConfigChange}
@@ -763,6 +845,7 @@ export function App() {
           logs={logs}
           packets={packets}
           connected={serialState.connected}
+          showLogRelay={showLogRelay}
           relayConfig={relayConfig}
           relayUi={relayUi}
           onRelayConfigChange={handleRelayConfigChange}
@@ -784,6 +867,61 @@ export function App() {
             }
           }}
         />
+      )}
+
+      {unlockModalOpen && (
+        <div
+          className="modal-backdrop"
+          onClick={() => {
+            if (!verifyingPasscode) setUnlockModalOpen(false);
+          }}
+        >
+          <div
+            className="modal-card auth-modal-card"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: 15 }}>
+              <Lock size={16} />
+              <span>协议配置权限验证</span>
+            </div>
+            <div style={{ color: 'var(--text-muted)', fontSize: 12.5 }}>
+              当前为线上只读模式。请输入管理口令以解锁「协议配置」页面；解锁状态仅在当前浏览器会话内有效，可随时手动锁定。
+            </div>
+            <input
+              type="password"
+              className="input mono"
+              autoFocus
+              placeholder="请输入管理口令..."
+              value={passcodeInput}
+              disabled={verifyingPasscode}
+              onChange={(e) => {
+                setPasscodeInput(e.target.value);
+                if (passcodeError) setPasscodeError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void handleVerifyPasscode();
+                if (e.key === 'Escape' && !verifyingPasscode) setUnlockModalOpen(false);
+              }}
+            />
+            {passcodeError && <div className="log-relay-error">{passcodeError}</div>}
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
+              <button
+                className="btn"
+                disabled={verifyingPasscode}
+                onClick={() => setUnlockModalOpen(false)}
+              >
+                取消
+              </button>
+              <button
+                className="btn btn-primary"
+                disabled={verifyingPasscode || !passcodeInput}
+                onClick={() => void handleVerifyPasscode()}
+              >
+                {verifyingPasscode ? '校验中...' : '解锁编辑'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {toast && <div className="status-toast">{toast}</div>}

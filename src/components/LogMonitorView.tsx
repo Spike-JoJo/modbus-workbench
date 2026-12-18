@@ -24,6 +24,7 @@ interface LogMonitorViewProps {
   logs: LogEntry[];
   packets: ModbusPacketEntry[];
   connected: boolean;
+  showLogRelay: boolean;
   relayConfig: LogRelayConfig;
   relayUi: LogRelayUiState;
   onRelayConfigChange: (partial: Partial<LogRelayConfig>) => void;
@@ -57,6 +58,7 @@ export function LogMonitorView({
   logs,
   packets,
   connected,
+  showLogRelay,
   relayConfig,
   relayUi,
   onRelayConfigChange,
@@ -225,7 +227,8 @@ export function LogMonitorView({
           </div>
         </div>
 
-        {/* 串口日志端口转发栏 */}
+        {/* 串口日志端口转发栏（仅本地调试环境显示） */}
+        {showLogRelay && (
         <div className="log-relay-bar">
           <div className="log-relay-row">
             <div className="toolbar-group">
@@ -471,6 +474,7 @@ export function LogMonitorView({
             </div>
           )}
         </div>
+        )}
 
         <div className="log-stream">
           {filteredLogs.length === 0 ? (
