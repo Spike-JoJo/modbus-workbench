@@ -590,20 +590,21 @@ export function App() {
       setRegFeedback([reg.id], 'pending');
       try {
         const writeFc = reg.writeFunc ?? (encoded.length > 1 ? 16 : 6);
+        const valueSummary = rawInput === '' ? '(空)' : rawInput;
         if (encoded.length === 1 && writeFc !== 16) {
           await mgr.writeSingle(
             slaveRef.current,
             writeFc,
             reg.address,
             encoded[0],
-            `写 ${reg.name} = ${rawInput}`
+            `写 ${reg.name} = ${valueSummary}`
           );
         } else {
           await mgr.writeMultiple(
             slaveRef.current,
             reg.address,
             encoded,
-            `写 ${reg.name} = ${rawInput}`
+            `写 ${reg.name} = ${valueSummary}`
           );
         }
         setDirtyIds((prev) => {

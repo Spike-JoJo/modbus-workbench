@@ -454,6 +454,7 @@ export function WorkbenchView({
                 const fb = feedbacks[reg.id];
                 const isDirty = dirtyIds.has(reg.id);
                 const draft = draftInputs[reg.id] ?? rt?.editValue ?? '';
+                const allowEmptyWrite = reg.dataType === 'string';
                 const canRead = reg.access !== 'wo';
                 const canWrite = reg.access !== 'ro';
                 const readFc = reg.readFunc ?? 3;
@@ -598,7 +599,9 @@ export function WorkbenchView({
                                 ? '02:11:22:33:44:55'
                                 : reg.dataType === 'datetime_packed'
                                   ? '2026-12-03 15:30:00'
-                                  : `输入 ${reg.dataType}`
+                                  : reg.dataType === 'string'
+                                    ? '输入 string（留空可清空）'
+                                    : `输入 ${reg.dataType}`
                           }
                           value={draft}
                           onChange={(e) => onDraftChange(reg.id, e.target.value)}
@@ -621,7 +624,7 @@ export function WorkbenchView({
                         {canWrite && reg.dataType !== 'trigger' && (
                           <button
                             className={`btn btn-xs ${isDirty ? 'btn-warning' : 'btn-primary'}`}
-                            disabled={!connected || busy || draft.trim() === ''}
+                            disabled={!connected || busy || (!allowEmptyWrite && draft.trim() === '')}
                             onClick={() => {
                               if (
                                 reg.dangerous &&
@@ -629,9 +632,13 @@ export function WorkbenchView({
                               ) {
                                 return;
                               }
-                              void onWriteSingle(reg);
+                              void onWriteSingle(reg, draft);
                             }}
-                            title="写入该寄存器"
+                            title={
+                              allowEmptyWrite && draft === ''
+                                ? `写入空值以清空 ${reg.name}`
+                                : '写入该寄存器'
+                            }
                           >
                             <CheckSquare size={12} />
                             写

@@ -237,6 +237,7 @@ export function QuickConfigView({
       .filter(Boolean)
       .join(' ');
 
+    const allowEmptyWrite = reg.dataType === 'string';
     const isEthDhcpReg = reg.id === 'p266_eth_dhcp';
     // 防止用户把读回来的 0 直接当 Static 写入（固件写 0xFF00=65280 才是 Static）
     const effectiveWriteValue =
@@ -331,7 +332,9 @@ export function QuickConfigView({
                   ? '192.168.1.100'
                   : reg.dataType === 'mac'
                     ? '02:11:22:33:44:55'
-                    : `输入 ${reg.name}`
+                    : reg.dataType === 'string'
+                      ? `输入 ${reg.name}（留空可清空）`
+                      : `输入 ${reg.name}`
               }
               value={draft}
               onChange={(e) => onDraftChange(reg.id, e.target.value)}
@@ -353,9 +356,13 @@ export function QuickConfigView({
             {canWrite && (
               <button
                 className={`btn btn-xs ${isDirty ? 'btn-warning' : 'btn-primary'}`}
-                disabled={!connected || busy || effectiveWriteValue.trim() === ''}
+                disabled={!connected || busy || (!allowEmptyWrite && effectiveWriteValue.trim() === '')}
                 onClick={() => void onWriteSingle(reg, effectiveWriteValue)}
-                title={`写入 ${reg.name}`}
+                title={
+                  allowEmptyWrite && effectiveWriteValue === ''
+                    ? `写入空值以清空 ${reg.name}`
+                    : `写入 ${reg.name}`
+                }
               >
                 <CheckSquare size={12} />
                 写

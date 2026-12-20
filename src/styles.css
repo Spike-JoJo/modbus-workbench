@@ -653,6 +653,10 @@ body,
   background: var(--border);
 }
 
+.monitor-grid.packets-collapsed {
+  grid-template-columns: 1fr;
+}
+
 .monitor-pane {
   background: var(--bg-root);
   display: flex;
@@ -944,6 +948,10 @@ body,
   .monitor-grid {
     grid-template-columns: 1fr;
     grid-template-rows: 1fr 1fr;
+  }
+  .monitor-grid.packets-collapsed {
+    grid-template-columns: 1fr;
+    grid-template-rows: 1fr;
   }
   .sidebar {
     width: 210px;

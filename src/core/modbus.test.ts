@@ -179,6 +179,12 @@ describe('Data codec', () => {
     const strRegs = encodeRegisterValue(strDef, 'AEVAC-01');
     expect(decodeRegisterValue(strDef, strRegs).editValue).toBe('AEVAC-01');
 
+    const emptyStrRegs = encodeRegisterValue(strDef, '');
+    expect(emptyStrRegs).toEqual(new Array(8).fill(0));
+    const decodedEmpty = decodeRegisterValue(strDef, emptyStrRegs);
+    expect(decodedEmpty.editValue).toBe('');
+    expect(decodedEmpty.displayValue).toBe('(空)');
+
     const dtDef: RegisterDef = {
       id: 'dt',
       name: 'Time',

@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Copy,
   Download,
+  PanelRightClose,
+  PanelRightOpen,
   Pause,
   Play,
   Radio,
@@ -36,6 +38,24 @@ interface LogMonitorViewProps {
   onClearLogs: () => void;
   onClearPackets: () => void;
   onSendRawText: (text: string) => Promise<void>;
+}
+
+const PACKETS_COLLAPSED_STORAGE_KEY = 'modbus_workbench_packets_collapsed_v1';
+
+function loadPacketsCollapsed(): boolean {
+  try {
+    return localStorage.getItem(PACKETS_COLLAPSED_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function savePacketsCollapsed(collapsed: boolean): void {
+  try {
+    localStorage.setItem(PACKETS_COLLAPSED_STORAGE_KEY, collapsed ? '1' : '0');
+  } catch {
+    // 忽略存储不可用场景
+  }
 }
 
 function formatTs(ts: number): string {
@@ -80,6 +100,15 @@ export function LogMonitorView({
   const [appendCrlf, setAppendCrlf] = useState(true);
   const [relaySettingsOpen, setRelaySettingsOpen] = useState(false);
   const [portInput, setPortInput] = useState(String(relayConfig.port));
+  const [packetsCollapsed, setPacketsCollapsed] = useState<boolean>(() => loadPacketsCollapsed());
+
+  const togglePacketsCollapsed = (next?: boolean) => {
+    setPacketsCollapsed((prev) => {
+      const value = next ?? !prev;
+      savePacketsCollapsed(value);
+      return value;
+    });
+  };
 
   const logEndRef = useRef<HTMLDivElement | null>(null);
   const pktEndRef = useRef<HTMLDivElement | null>(null);
@@ -134,10 +163,10 @@ export function LogMonitorView({
   }, [filteredLogs.length, autoScroll]);
 
   useEffect(() => {
-    if (autoScroll) {
+    if (autoScroll && !packetsCollapsed) {
       pktEndRef.current?.scrollIntoView({ behavior: 'auto' });
     }
-  }, [packets.length, autoScroll]);
+  }, [packets.length, autoScroll, packetsCollapsed]);
 
   const handleExportLog = () => {
     const lines = filteredLogs.map((l) => {
@@ -162,7 +191,7 @@ export function LogMonitorView({
   };
 
   return (
-    <div className="monitor-grid">
+    <div className={`monitor-grid ${packetsCollapsed ? 'packets-collapsed' : ''}`}>
       {/* 左侧：设备日志 & 未解析成功的 Modbus 字节 */}
       <section className="monitor-pane">
         <div className="toolbar">
@@ -223,6 +252,14 @@ export function LogMonitorView({
             <button className="btn btn-xs" onClick={onClearLogs}>
               <Trash2 size={12} />
               清空
+            </button>
+            <button
+              className={`btn btn-xs ${packetsCollapsed ? 'btn-primary' : ''}`}
+              onClick={() => togglePacketsCollapsed()}
+              title={packetsCollapsed ? '展开右侧 Modbus RTU 报文监控' : '收起右侧 Modbus RTU 报文监控以扩大串口日志区域'}
+            >
+              {packetsCollapsed ? <PanelRightOpen size={12} /> : <PanelRightClose size={12} />}
+              {packetsCollapsed ? `显示报文 (${packets.length})` : '隐藏报文'}
             </button>
           </div>
         </div>
@@ -554,13 +591,24 @@ export function LogMonitorView({
       </section>
 
       {/* 右侧：Modbus 报文收发监控 */}
+      {!packetsCollapsed && (
       <section className="monitor-pane">
         <div className="toolbar">
           <strong>Modbus RTU 报文监控 ({packets.length})</strong>
-          <button className="btn btn-xs" onClick={onClearPackets}>
-            <Trash2 size={12} />
-            清空报文
-          </button>
+          <div className="toolbar-group">
+            <button className="btn btn-xs" onClick={onClearPackets}>
+              <Trash2 size={12} />
+              清空报文
+            </button>
+            <button
+              className="btn btn-xs"
+              onClick={() => togglePacketsCollapsed(true)}
+              title="收起 Modbus RTU 报文监控"
+            >
+              <PanelRightClose size={12} />
+              收起
+            </button>
+          </div>
         </div>
 
         <div className="log-stream" style={{ padding: 0 }}>
@@ -600,6 +648,7 @@ export function LogMonitorView({
           <div ref={pktEndRef} />
         </div>
       </section>
+      )}
     </div>
   );
 }
