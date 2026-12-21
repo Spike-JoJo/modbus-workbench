@@ -22,7 +22,12 @@ import {
   LogRelayBridge,
   saveLogRelayConfig,
 } from './core/logRelayClient';
-import { planBatchReadChunks, planBatchWriteChunks, type BatchWriteItem } from './core/modbusRtu';
+import {
+  getRegisterSegments,
+  planBatchReadChunks,
+  planBatchWriteChunks,
+  type BatchWriteItem,
+} from './core/modbusRtu';
 import { SerialModbusManager } from './core/serialManager';
 import type { LogRelayConfig, LogRelayUiState } from './types/logRelay';
 import type { ProtocolConfig, RegisterDef, RegisterFeedback, RegisterRuntimeValue } from './types/protocol';
@@ -503,16 +508,27 @@ export function App() {
       if (!mgr || !serialState.connected) return;
       setRegFeedback([reg.id], 'pending');
       try {
-        const res = await mgr.readRegisters(
-          slaveRef.current,
-          reg.readFunc ?? 3,
-          reg.address,
-          reg.length,
-          `读 ${reg.name} (${reg.code ?? reg.address})`
-        );
-        if (res.registers) {
-          applyReadRegs(reg, res.registers);
+        const segments = getRegisterSegments(reg);
+        const allRegs: number[] = [];
+        for (let idx = 0; idx < segments.length; idx++) {
+          const seg = segments[idx];
+          const segLabel =
+            segments.length > 1
+              ? `读 ${reg.name} [${idx + 1}/${segments.length}] (${seg.code ?? seg.address})`
+              : `读 ${reg.name} (${reg.code ?? reg.address})`;
+          const res = await mgr.readRegisters(
+            slaveRef.current,
+            reg.readFunc ?? 3,
+            seg.address,
+            seg.length,
+            segLabel
+          );
+          if (!res.registers) {
+            throw new Error('响应缺少寄存器数据');
+          }
+          allRegs.push(...res.registers);
         }
+        applyReadRegs(reg, allRegs);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         markRegError(reg.id, msg);
@@ -533,6 +549,11 @@ export function App() {
       let okCount = 0;
       let errCount = 0;
 
+      const accum = new Map<
+        string,
+        { reg: RegisterDef; regs: number[]; received: Set<number>; segmentCount: number; failed: boolean }
+      >();
+
       try {
         for (const chunk of chunks) {
           setRegFeedback(
@@ -548,18 +569,51 @@ export function App() {
               `批量读 ${chunk.registers.length} 项 (${chunk.registers[0].name}...)`
             );
             if (res.registers) {
-              for (const reg of chunk.registers) {
-                const offset = reg.address - chunk.startAddress;
-                const slice = res.registers.slice(offset, offset + reg.length);
-                applyReadRegs(reg, slice);
-                okCount++;
+              for (const slice of chunk.slices) {
+                let state = accum.get(slice.reg.id);
+                if (!state) {
+                  state = {
+                    reg: slice.reg,
+                    regs: new Array<number>(slice.reg.length).fill(0),
+                    received: new Set<number>(),
+                    segmentCount: slice.segmentCount,
+                    failed: false,
+                  };
+                  accum.set(slice.reg.id, state);
+                }
+                if (state.failed) continue;
+
+                const segRegs = res.registers.slice(slice.chunkOffset, slice.chunkOffset + slice.length);
+                for (let k = 0; k < segRegs.length; k++) {
+                  state.regs[slice.targetOffset + k] = segRegs[k];
+                }
+                state.received.add(slice.segmentIndex);
+
+                if (state.received.size === state.segmentCount) {
+                  applyReadRegs(state.reg, state.regs);
+                  okCount++;
+                }
               }
             }
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            for (const reg of chunk.registers) {
-              markRegError(reg.id, msg);
-              errCount++;
+            for (const slice of chunk.slices) {
+              let state = accum.get(slice.reg.id);
+              if (!state) {
+                state = {
+                  reg: slice.reg,
+                  regs: [],
+                  received: new Set<number>(),
+                  segmentCount: slice.segmentCount,
+                  failed: false,
+                };
+                accum.set(slice.reg.id, state);
+              }
+              if (!state.failed) {
+                state.failed = true;
+                markRegError(slice.reg.id, msg);
+                errCount++;
+              }
             }
           }
         }
@@ -589,23 +643,23 @@ export function App() {
       setBusy(true);
       setRegFeedback([reg.id], 'pending');
       try {
-        const writeFc = reg.writeFunc ?? (encoded.length > 1 ? 16 : 6);
+        const segments = getRegisterSegments(reg);
         const valueSummary = rawInput === '' ? '(空)' : rawInput;
-        if (encoded.length === 1 && writeFc !== 16) {
-          await mgr.writeSingle(
-            slaveRef.current,
-            writeFc,
-            reg.address,
-            encoded[0],
-            `写 ${reg.name} = ${valueSummary}`
-          );
-        } else {
-          await mgr.writeMultiple(
-            slaveRef.current,
-            reg.address,
-            encoded,
-            `写 ${reg.name} = ${valueSummary}`
-          );
+        let offset = 0;
+        for (let idx = 0; idx < segments.length; idx++) {
+          const seg = segments[idx];
+          const segRegs = encoded.slice(offset, offset + seg.length);
+          offset += seg.length;
+          const writeFc = reg.writeFunc ?? (segRegs.length > 1 ? 16 : 6);
+          const segSummary =
+            segments.length > 1
+              ? `写 ${reg.name} [${idx + 1}/${segments.length}] (${seg.code ?? seg.address}) = ${valueSummary}`
+              : `写 ${reg.name} = ${valueSummary}`;
+          if (segRegs.length === 1 && writeFc !== 16) {
+            await mgr.writeSingle(slaveRef.current, writeFc, seg.address, segRegs[0], segSummary);
+          } else {
+            await mgr.writeMultiple(slaveRef.current, seg.address, segRegs, segSummary);
+          }
         }
         setDirtyIds((prev) => {
           const next = new Set(prev);
@@ -651,18 +705,22 @@ export function App() {
       let okCount = 0;
       let errCount = 0;
 
+      const writeProgress = new Map<
+        string,
+        { reg: RegisterDef; done: Set<number>; total: number; failed: boolean }
+      >();
+
       try {
         for (const chunk of chunks) {
-          const ids = chunk.items.map((it) => it.reg.id);
+          const ids = Array.from(new Set(chunk.items.map((it) => it.reg.id)));
           setRegFeedback(ids, 'pending');
           try {
             if (chunk.func === 16 || chunk.regs.length > 1) {
-              await mgr.writeMultiple(
-                slaveRef.current,
-                chunk.startAddress,
-                chunk.regs,
-                `批量写 FC10 (${chunk.items.length} 项)`
-              );
+              const label =
+                chunk.items.length === 1 && (chunk.items[0].segmentCount ?? 1) > 1
+                  ? `批量写 FC10 (${chunk.items[0].reg.name} [${(chunk.items[0].segmentIndex ?? 0) + 1}/${chunk.items[0].segmentCount}])`
+                  : `批量写 FC10 (${chunk.items.length} 项)`;
+              await mgr.writeMultiple(slaveRef.current, chunk.startAddress, chunk.regs, label);
             } else {
               await mgr.writeSingle(
                 slaveRef.current,
@@ -672,23 +730,49 @@ export function App() {
                 `批量写 FC06 (${chunk.items[0].reg.name})`
               );
             }
-            setDirtyIds((prev) => {
-              const next = new Set(prev);
-              for (const it of chunk.items) next.delete(it.reg.id);
-              return next;
-            });
-            setRegFeedback(ids, 'write_ok');
-            okCount += chunk.items.length;
+
+            const completedIds: string[] = [];
+            for (const it of chunk.items) {
+              const total = it.segmentCount ?? 1;
+              const segIdx = it.segmentIndex ?? 0;
+              let prog = writeProgress.get(it.reg.id);
+              if (!prog) {
+                prog = { reg: it.reg, done: new Set<number>(), total, failed: false };
+                writeProgress.set(it.reg.id, prog);
+              }
+              if (prog.failed) continue;
+              prog.done.add(segIdx);
+              if (prog.done.size === prog.total) {
+                completedIds.push(it.reg.id);
+                okCount++;
+              }
+            }
+            if (completedIds.length > 0) {
+              setDirtyIds((prev) => {
+                const next = new Set(prev);
+                for (const id of completedIds) next.delete(id);
+                return next;
+              });
+              setRegFeedback(completedIds, 'write_ok');
+            }
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             for (const it of chunk.items) {
-              markRegError(it.reg.id, msg);
-              errCount++;
+              let prog = writeProgress.get(it.reg.id);
+              if (!prog) {
+                prog = { reg: it.reg, done: new Set<number>(), total: it.segmentCount ?? 1, failed: false };
+                writeProgress.set(it.reg.id, prog);
+              }
+              if (!prog.failed) {
+                prog.failed = true;
+                markRegError(it.reg.id, msg);
+                errCount++;
+              }
             }
           }
         }
         showToast(`批量写入完成：成功 ${okCount} 项${errCount > 0 ? `，失败 ${errCount} 项` : ''}`);
-        const readableWritten = regs.filter((r) => r.access === 'rw');
+        const readableWritten = regs.filter((r) => r.access === 'rw' && !writeProgress.get(r.id)?.failed);
         if (readableWritten.length > 0) {
           await handleBatchRead(readableWritten, true);
           setRegFeedback(

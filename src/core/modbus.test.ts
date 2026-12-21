@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import defaultJson from '../config/aevac-rtx5.modbus.json';
+import { mergeDefaultQuickMeta } from '../config/defaultConfig';
 import { validateProtocolConfig } from '../config/schemaValidator';
 import { decodeRegisterValue, encodeRegisterValue } from './dataCodec';
 import {
   appendCrc16,
   buildReadRequest,
   crc16Modbus,
+  getRegisterSegments,
   parseModbusResponse,
   planBatchReadChunks,
   planBatchWriteChunks,
@@ -13,7 +15,7 @@ import {
 } from './modbusRtu';
 import { AnsiStreamParser, parseAnsiText } from './ansiParser';
 import { MixedStreamSplitter } from './streamSplitter';
-import type { RegisterDef } from '../types/protocol';
+import type { ProtocolConfig, RegisterDef } from '../types/protocol';
 
 describe('aevac-rtx5 default config', () => {
   it('passes schema validation and contains standard, accu and calibration modes', () => {
@@ -49,6 +51,98 @@ describe('aevac-rtx5 default config', () => {
     const res = validateProtocolConfig(broken);
     expect(res.valid).toBe(false);
     expect(res.errors.some((e) => e.includes('non_existent_reg'))).toBe(true);
+  });
+
+  it('defines 128B segmented domain/qrcode and relocates RN8209C to 0x0300-0x031F without overlap', () => {
+    const res = validateProtocolConfig(defaultJson);
+    expect(res.valid).toBe(true);
+    const regs = res.config!.registers;
+    const byId = new Map(regs.map((r) => [r.id, r]));
+
+    const domain = byId.get('p189_domain')!;
+    expect(domain.address).toBe(0x00bc);
+    expect(domain.length).toBe(64);
+    expect(domain.segments).toEqual([
+      { address: 0x00bc, length: 32, code: 'P189-P220' },
+      { address: 0x01e2, length: 32, code: 'P483-P514' },
+    ]);
+
+    const qrcode = byId.get('p267_qrcode')!;
+    expect(qrcode.address).toBe(0x010a);
+    expect(qrcode.length).toBe(64);
+    expect(qrcode.segments).toEqual([
+      { address: 0x010a, length: 32, code: 'P267-P298' },
+      { address: 0x0202, length: 32, code: 'P515-P546' },
+    ]);
+
+    const calRegs = regs.filter((r) => r.group === 'rn8209_cal');
+    expect(calRegs.length).toBeGreaterThan(0);
+    expect(byId.get('rn_state')?.address).toBe(0x0300);
+    expect(byId.get('rn_cmd')?.address).toBe(0x0302);
+    expect(byId.get('rn_igain')?.address).toBe(0x031e);
+    for (const r of calRegs) {
+      expect(r.address).toBeGreaterThanOrEqual(0x0300);
+      expect(r.address + r.length - 1).toBeLessThanOrEqual(0x031f);
+    }
+
+    // 常规 + 通用 + 校表所有分段地址不得重叠
+    const occupied = new Map<number, string>();
+    for (const r of regs) {
+      if (r.modeTag === 'accu') continue;
+      for (const seg of getRegisterSegments(r)) {
+        for (let a = seg.address; a < seg.address + seg.length; a++) {
+          expect(occupied.has(a)).toBe(false);
+          occupied.set(a, r.id);
+        }
+      }
+    }
+  });
+
+  it('rejects invalid segmented register definitions', () => {
+    const base = structuredClone(defaultJson) as ProtocolConfig;
+    const domain = base.registers.find((r) => r.id === 'p189_domain')!;
+    domain.segments = [
+      { address: 0x00bc, length: 32 },
+      { address: 0x01e2, length: 16 },
+    ];
+    const badLen = validateProtocolConfig(base);
+    expect(badLen.valid).toBe(false);
+    expect(badLen.errors.some((e) => e.includes('segments 长度之和'))).toBe(true);
+
+    const base2 = structuredClone(defaultJson) as ProtocolConfig;
+    const domain2 = base2.registers.find((r) => r.id === 'p189_domain')!;
+    domain2.segments = [
+      { address: 0x00bd, length: 32 },
+      { address: 0x01e2, length: 32 },
+    ];
+    const badAddr = validateProtocolConfig(base2);
+    expect(badAddr.valid).toBe(false);
+    expect(badAddr.errors.some((e) => e.includes('segments[0].address'))).toBe(true);
+  });
+
+  it('migrates legacy cached domain/qrcode and 0x0200 RN8209C configs', () => {
+    const legacy = structuredClone(defaultJson) as ProtocolConfig;
+    const domain = legacy.registers.find((r) => r.id === 'p189_domain')!;
+    domain.length = 32;
+    delete domain.segments;
+    const qrcode = legacy.registers.find((r) => r.id === 'p267_qrcode')!;
+    qrcode.length = 32;
+    delete qrcode.segments;
+    for (const r of legacy.registers) {
+      if (r.group === 'rn8209_cal') {
+        r.address -= 0x0100;
+      }
+    }
+    const calGroup = legacy.groups.find((g) => g.id === 'rn8209_cal')!;
+    calGroup.description = '0x0200–0x021F 电表校表区';
+
+    const migrated = mergeDefaultQuickMeta(legacy);
+    expect(validateProtocolConfig(migrated).valid).toBe(true);
+    expect(migrated.registers.find((r) => r.id === 'p189_domain')?.segments?.length).toBe(2);
+    expect(migrated.registers.find((r) => r.id === 'p267_qrcode')?.segments?.length).toBe(2);
+    expect(migrated.registers.find((r) => r.id === 'rn_state')?.address).toBe(0x0300);
+    expect(migrated.registers.find((r) => r.id === 'rn_cmd')?.address).toBe(0x0302);
+    expect(migrated.groups.find((g) => g.id === 'rn8209_cal')?.description).toContain('0x0300');
   });
 
   it('defines 0x0056-0x005A temperature registers as signed 0.1℃ int16', () => {
@@ -289,17 +383,17 @@ describe('MixedStreamSplitter', () => {
 describe('Batch read/write planners', () => {
   it('merges contiguous registers without crossing holes and respects isolatedWrite', () => {
     const regs: RegisterDef[] = [
-      { id: 'a', name: 'A', group: 'g', address: 0x0202, length: 1, access: 'wo', dataType: 'uint16', isolatedWrite: true },
-      { id: 'b', name: 'B', group: 'g', address: 0x0203, length: 1, access: 'rw', dataType: 'uint16' },
-      { id: 'c', name: 'C', group: 'g', address: 0x0204, length: 1, access: 'rw', dataType: 'uint16' },
-      { id: 'd', name: 'D', group: 'g', address: 0x0206, length: 1, access: 'ro', dataType: 'uint16' },
+      { id: 'a', name: 'A', group: 'g', address: 0x0302, length: 1, access: 'wo', dataType: 'uint16', isolatedWrite: true },
+      { id: 'b', name: 'B', group: 'g', address: 0x0303, length: 1, access: 'rw', dataType: 'uint16' },
+      { id: 'c', name: 'C', group: 'g', address: 0x0304, length: 1, access: 'rw', dataType: 'uint16' },
+      { id: 'd', name: 'D', group: 'g', address: 0x0306, length: 1, access: 'ro', dataType: 'uint16' },
     ];
 
     const readChunks = planBatchReadChunks(regs);
     expect(readChunks.length).toBe(2);
-    expect(readChunks[0].startAddress).toBe(0x0203);
+    expect(readChunks[0].startAddress).toBe(0x0303);
     expect(readChunks[0].quantity).toBe(2);
-    expect(readChunks[1].startAddress).toBe(0x0206);
+    expect(readChunks[1].startAddress).toBe(0x0306);
     expect(readChunks[1].quantity).toBe(1);
 
     const writeChunks = planBatchWriteChunks([
@@ -308,11 +402,99 @@ describe('Batch read/write planners', () => {
       { reg: regs[2], regs: [500] },
     ]);
     expect(writeChunks.length).toBe(2);
-    expect(writeChunks[0].startAddress).toBe(0x0202);
+    expect(writeChunks[0].startAddress).toBe(0x0302);
     expect(writeChunks[0].func).toBe(6);
-    expect(writeChunks[1].startAddress).toBe(0x0203);
+    expect(writeChunks[1].startAddress).toBe(0x0303);
     expect(writeChunks[1].func).toBe(16);
     expect(writeChunks[1].regs).toEqual([2200, 500]);
+  });
+
+  it('splits 128B segmented string registers across two non-contiguous 32-reg chunks and reassembles cleanly', () => {
+    const domainDef: RegisterDef = {
+      id: 'p189_domain',
+      name: '主服务器域名 (128B)',
+      group: 'rated_and_server',
+      address: 0x00bc,
+      length: 64,
+      segments: [
+        { address: 0x00bc, length: 32, code: 'P189-P220' },
+        { address: 0x01e2, length: 32, code: 'P483-P514' },
+      ],
+      readFunc: 3,
+      writeFunc: 16,
+      access: 'rw',
+      dataType: 'string',
+    };
+    const chooseDef: RegisterDef = {
+      id: 'p188_addr_choose',
+      name: '地址模式',
+      group: 'rated_and_server',
+      address: 0x00bb,
+      length: 1,
+      readFunc: 3,
+      writeFunc: 6,
+      access: 'rw',
+      dataType: 'uint16',
+    };
+
+    const longDomain =
+      'mqtt>mqtt.very-long-domain-name.example.com:20070/http>http.very-long-domain-name.example.com:40001';
+    expect(longDomain.length).toBeGreaterThan(64);
+    expect(longDomain.length).toBeLessThanOrEqual(128);
+
+    const encoded = encodeRegisterValue(domainDef, longDomain);
+    expect(encoded.length).toBe(64);
+    expect(decodeRegisterValue(domainDef, encoded).editValue).toBe(longDomain);
+
+    // 精确 128 字节边界测试
+    const max128 = 'A'.repeat(64) + 'B'.repeat(64);
+    const enc128 = encodeRegisterValue(domainDef, max128);
+    expect(enc128.length).toBe(64);
+    expect(decodeRegisterValue(domainDef, enc128).editValue).toBe(max128);
+
+    // 批量读规划：0x00BB(1) + 0x00BC(32) 合并为第 1 块，0x01E2(32) 为第 2 块
+    const readChunks = planBatchReadChunks([chooseDef, domainDef]);
+    expect(readChunks.length).toBe(2);
+    expect(readChunks[0].startAddress).toBe(0x00bb);
+    expect(readChunks[0].quantity).toBe(33);
+    expect(readChunks[0].slices.length).toBe(2);
+    expect(readChunks[1].startAddress).toBe(0x01e2);
+    expect(readChunks[1].quantity).toBe(32);
+    expect(readChunks[1].slices[0].targetOffset).toBe(32);
+
+    // 按 slices 重组完整 64 寄存器并解码
+    const mockWire = new Map<number, number>();
+    mockWire.set(0x00bb, 1);
+    encoded.slice(0, 32).forEach((v, idx) => mockWire.set(0x00bc + idx, v));
+    encoded.slice(32, 64).forEach((v, idx) => mockWire.set(0x01e2 + idx, v));
+
+    const assembled = new Array<number>(64).fill(0);
+    for (const chunk of readChunks) {
+      const resp = Array.from({ length: chunk.quantity }, (_, i) => mockWire.get(chunk.startAddress + i) ?? 0);
+      for (const s of chunk.slices) {
+        if (s.reg.id === domainDef.id) {
+          for (let k = 0; k < s.length; k++) {
+            assembled[s.targetOffset + k] = resp[s.chunkOffset + k];
+          }
+        }
+      }
+    }
+    expect(decodeRegisterValue(domainDef, assembled).editValue).toBe(longDomain);
+
+    // 批量写规划：前 64B (0x00BC) 与后 64B (0x01E2) 独立按序拆分
+    const writeChunks = planBatchWriteChunks([
+      { reg: chooseDef, regs: [1] },
+      { reg: domainDef, regs: encoded },
+    ]);
+    expect(writeChunks.length).toBe(3);
+    expect(writeChunks[0].startAddress).toBe(0x00bb);
+    expect(writeChunks[0].func).toBe(6);
+    expect(writeChunks[1].startAddress).toBe(0x00bc);
+    expect(writeChunks[1].func).toBe(16);
+    expect(writeChunks[1].regs).toEqual(encoded.slice(0, 32));
+    expect(writeChunks[2].startAddress).toBe(0x01e2);
+    expect(writeChunks[2].func).toBe(16);
+    expect(writeChunks[2].regs).toEqual(encoded.slice(32, 64));
   });
 });
 

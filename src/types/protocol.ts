@@ -37,16 +37,27 @@ export interface GroupDef {
   description?: string;
 }
 
+export interface RegisterSegment {
+  /** 该分段的零基寄存器地址 */
+  address: number;
+  /** 该分段占用的 16 位寄存器个数 */
+  length: number;
+  /** 可选逻辑编号，如 P189-P220、P483-P514 */
+  code?: string;
+}
+
 export interface RegisterDef {
   id: string;
   name: string;
   /** 逻辑编号，如 P001、CAL_CMD，便于查阅 */
   code?: string;
   group: string;
-  /** 零基寄存器地址（支持十进制整数，展示时可同时看 Hex/Dec） */
+  /** 零基寄存器地址（分段寄存器时为首段起始地址；支持十进制整数，展示时可同时看 Hex/Dec） */
   address: number;
-  /** 占用的 16 位寄存器个数 */
+  /** 占用的 16 位寄存器总个数（分段寄存器时等于各段 length 之和） */
   length: number;
+  /** 可选：非连续分段寄存器定义（按逻辑拼接顺序排列，自动拆分为多次 0x03/0x10 帧读写） */
+  segments?: RegisterSegment[];
   /** 读指令功能码，如 3 (0x03) / 4 (0x04) */
   readFunc?: ModbusFunctionCode;
   /** 写指令功能码，如 6 (0x06) / 16 (0x10) */
@@ -70,7 +81,7 @@ export interface RegisterDef {
   dangerous?: boolean;
   /** 模式标签：common 通用 / standard 常规模式 / accu ACCU模式 / calibration 校表模式 */
   modeTag?: ModeTag;
-  /** 若为 true，批量写时不允许与相邻寄存器合并，必须独立写入（如 RN8209C 0x0202 命令寄存器） */
+  /** 若为 true，批量写时不允许与相邻寄存器合并，必须独立写入（如 RN8209C 0x0302 命令寄存器） */
   isolatedWrite?: boolean;
   description?: string;
 }

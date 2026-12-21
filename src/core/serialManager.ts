@@ -540,9 +540,27 @@ export class SerialModbusManager {
     this.mockRegs.set(182, 0);
     this.mockRegs.set(183, 9999);
 
-    // 域名与以太网
-    this.mockRegs.set(187, 0);
-    putStr(188, 32, 'ev.example.com');
+    // 域名（前 64B: 0x00BC-0x00DB，后 64B: 0x01E2-0x0201）与以太网
+    const putSplitStr128 = (frontAddr: number, rearAddr: number, text: string) => {
+      const bytes = new TextEncoder().encode(text);
+      for (let i = 0; i < 32; i++) {
+        const hi = bytes[i * 2] ?? 0;
+        const lo = bytes[i * 2 + 1] ?? 0;
+        this.mockRegs.set(frontAddr + i, (hi << 8) | lo);
+      }
+      for (let i = 0; i < 32; i++) {
+        const hi = bytes[64 + i * 2] ?? 0;
+        const lo = bytes[64 + i * 2 + 1] ?? 0;
+        this.mockRegs.set(rearAddr + i, (hi << 8) | lo);
+      }
+    };
+
+    this.mockRegs.set(187, 1);
+    putSplitStr128(
+      188,
+      482,
+      'mqtt>mqtt.long-domain-demo.example.com:20070/http>http.long-domain-demo.example.com:40001'
+    );
     this.mockRegs.set(256, (192 << 8) | 168);
     this.mockRegs.set(257, (1 << 8) | 88);
     this.mockRegs.set(258, (192 << 8) | 168);
@@ -554,22 +572,29 @@ export class SerialModbusManager {
     this.mockRegs.set(264, 0x4455);
     this.mockRegs.set(265, 1);
 
-    // RN8209C 校表区 (0x0200-0x021F)
-    this.mockRegs.set(0x0200, 0); // IDLE
-    this.mockRegs.set(0x0201, 0); // ERR_NONE
-    this.mockRegs.set(0x0203, 2200);
-    this.mockRegs.set(0x0204, 500);
-    this.mockRegs.set(0x0205, 50000);
-    this.mockRegs.set(0x0206, 16510);
-    this.mockRegs.set(0x0207, 1000);
-    this.mockRegs.set(0x020a, 2204);
-    this.mockRegs.set(0x020b, 501);
-    putU32(0x020c, 1104);
-    this.mockRegs.set(0x020e, 120);
-    this.mockRegs.set(0x021a, 1);
-    this.mockRegs.set(0x021b, 1);
-    putFloat(0x021c, 0.0001245);
-    putFloat(0x021e, 0.0000432);
+    // 二维码（前 64B: 0x010A-0x0129，后 64B: 0x0202-0x0221）
+    putSplitStr128(
+      266,
+      514,
+      'https://charge.example.com/qrcode/v2/station-001/charger-202612030001/gun-1?mode=standard'
+    );
+
+    // RN8209C 校表区 (0x0300-0x031F)
+    this.mockRegs.set(0x0300, 0); // IDLE
+    this.mockRegs.set(0x0301, 0); // ERR_NONE
+    this.mockRegs.set(0x0303, 2200);
+    this.mockRegs.set(0x0304, 500);
+    this.mockRegs.set(0x0305, 50000);
+    this.mockRegs.set(0x0306, 16510);
+    this.mockRegs.set(0x0307, 1000);
+    this.mockRegs.set(0x030a, 2204);
+    this.mockRegs.set(0x030b, 501);
+    putU32(0x030c, 1104);
+    this.mockRegs.set(0x030e, 120);
+    this.mockRegs.set(0x031a, 1);
+    this.mockRegs.set(0x031b, 1);
+    putFloat(0x031c, 0.0001245);
+    putFloat(0x031e, 0.0000432);
   }
 
   private handleMockTx(txBytes: Uint8Array): void {
@@ -604,14 +629,14 @@ export class SerialModbusManager {
         if (addr === 107) {
           this.mockAccuMode = val === 1 ? 1 : 0;
           this.mockRegs.set(107, this.mockAccuMode);
-        } else if (addr === 0x0202) {
+        } else if (addr === 0x0302) {
           if (this.mockAccuMode !== 0) {
             resp = appendCrc16(new Uint8Array([slave, func | 0x80, 0x03]));
             this.splitter.push(resp);
             return;
           }
-          this.mockRegs.set(0x0200, 3); // DONE
-          this.mockRegs.set(0x0201, 0);
+          this.mockRegs.set(0x0300, 3); // DONE
+          this.mockRegs.set(0x0301, 0);
         } else {
           this.mockRegs.set(addr, val);
         }

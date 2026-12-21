@@ -143,6 +143,55 @@ export function validateProtocolConfig(input: unknown): ValidationResult {
       ) {
         errors.push(`${label}: length 必须为 1–125 的整数`);
       }
+      if (ro.segments !== undefined) {
+        if (!Array.isArray(ro.segments) || ro.segments.length === 0) {
+          errors.push(`${label}: segments 必须为非空数组`);
+        } else {
+          let totalLen = 0;
+          let allSegValid = true;
+          ro.segments.forEach((seg, sIdx) => {
+            if (!seg || typeof seg !== 'object') {
+              errors.push(`${label}.segments[${sIdx}] 必须为对象`);
+              allSegValid = false;
+              return;
+            }
+            const so = seg as Record<string, unknown>;
+            if (
+              typeof so.address !== 'number' ||
+              !Number.isInteger(so.address) ||
+              so.address < 0 ||
+              so.address > 0xffff
+            ) {
+              errors.push(`${label}.segments[${sIdx}].address 必须为 0–65535 的整数`);
+              allSegValid = false;
+            }
+            if (
+              typeof so.length !== 'number' ||
+              !Number.isInteger(so.length) ||
+              so.length < 1 ||
+              so.length > 125
+            ) {
+              errors.push(`${label}.segments[${sIdx}].length 必须为 1–125 的整数`);
+              allSegValid = false;
+            } else {
+              totalLen += so.length;
+            }
+            if (so.code !== undefined && typeof so.code !== 'string') {
+              errors.push(`${label}.segments[${sIdx}].code 必须为字符串`);
+              allSegValid = false;
+            }
+          });
+          if (allSegValid) {
+            const firstSeg = ro.segments[0] as Record<string, unknown>;
+            if (firstSeg.address !== ro.address) {
+              errors.push(`${label}: segments[0].address 必须与 address 一致`);
+            }
+            if (totalLen !== ro.length) {
+              errors.push(`${label}: segments 长度之和 (${totalLen}) 必须等于 length (${String(ro.length)})`);
+            }
+          }
+        }
+      }
       if (!VALID_ACCESS.includes(ro.access as AccessMode)) {
         errors.push(`${label}: access 必须为 ro / wo / rw`);
       }

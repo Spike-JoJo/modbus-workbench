@@ -8,30 +8,82 @@ export function getDefaultProtocolConfig(): ProtocolConfig {
   return structuredClone(rawDefaultConfig as ProtocolConfig);
 }
 
-function mergeDefaultQuickMeta(config: ProtocolConfig): ProtocolConfig {
+export function mergeDefaultQuickMeta(config: ProtocolConfig): ProtocolConfig {
   const def = rawDefaultConfig as ProtocolConfig;
+  const defRegMap = new Map(def.registers.map((r) => [r.id, r]));
   const regIdSet = new Set(config.registers.map((r) => r.id));
 
   let next = config;
 
-  // 兼容旧缓存：将内置 p056_rssi 从 uint16 修正为有符号 int16（兼容 4G/WiFi RSSI）
-  const defRssi = def.registers.find((r) => r.id === 'p056_rssi');
-  if (defRssi) {
-    let regPatched = false;
-    const patchedRegs = next.registers.map((r) => {
-      if (r.id === 'p056_rssi' && r.address === defRssi.address && r.dataType === 'uint16') {
-        regPatched = true;
-        return {
-          ...r,
-          name: defRssi.name,
-          dataType: defRssi.dataType,
-          description: defRssi.description,
-        };
+  // 兼容旧缓存：
+  // 1) p056_rssi 从 uint16 修正为有符号 int16
+  // 2) p189_domain / p267_qrcode 升级为 128B 分段读写定义（原址 + 扩展址）
+  // 3) rn8209_cal 校表区从旧地址 0x0200-0x021F (512-543) 迁移至 0x0300-0x031F (768-799)
+  let regPatched = false;
+  const patchedRegs = next.registers.map((r) => {
+    const defReg = defRegMap.get(r.id);
+    if (!defReg) return r;
+
+    if (r.id === 'p056_rssi' && r.address === defReg.address && r.dataType === 'uint16') {
+      regPatched = true;
+      return {
+        ...r,
+        name: defReg.name,
+        dataType: defReg.dataType,
+        description: defReg.description,
+      };
+    }
+
+    if (
+      (r.id === 'p189_domain' || r.id === 'p267_qrcode') &&
+      r.address === defReg.address &&
+      r.length === 32 &&
+      !r.segments &&
+      defReg.segments
+    ) {
+      regPatched = true;
+      return {
+        ...r,
+        code: defReg.code,
+        name: defReg.name,
+        length: defReg.length,
+        segments: structuredClone(defReg.segments),
+        description: defReg.description,
+      };
+    }
+
+    if (
+      r.group === 'rn8209_cal' &&
+      r.address >= 0x0200 &&
+      r.address <= 0x021f &&
+      defReg.address === r.address + 0x0100
+    ) {
+      regPatched = true;
+      return {
+        ...r,
+        address: defReg.address,
+        description: defReg.description ?? r.description,
+      };
+    }
+
+    return r;
+  });
+  if (regPatched) {
+    next = { ...next, registers: patchedRegs };
+  }
+
+  const defCalGroup = def.groups.find((g) => g.id === 'rn8209_cal');
+  if (defCalGroup) {
+    let groupPatched = false;
+    const patchedGroups = next.groups.map((g) => {
+      if (g.id === 'rn8209_cal' && g.description?.includes('0x0200')) {
+        groupPatched = true;
+        return { ...g, description: defCalGroup.description };
       }
-      return r;
+      return g;
     });
-    if (regPatched) {
-      next = { ...next, registers: patchedRegs };
+    if (groupPatched) {
+      next = { ...next, groups: patchedGroups };
     }
   }
 

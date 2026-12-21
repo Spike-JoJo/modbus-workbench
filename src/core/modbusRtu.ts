@@ -1,4 +1,4 @@
-import type { ModbusFunctionCode, RegisterDef } from '../types/protocol';
+import type { ModbusFunctionCode, RegisterDef, RegisterSegment } from '../types/protocol';
 
 export const MODBUS_EXCEPTION_NAMES: Record<number, string> = {
   0x01: '非法功能码 (Illegal Function)',
@@ -184,41 +184,111 @@ export function parseModbusResponse(frame: Uint8Array): ParsedModbusResponse {
   };
 }
 
+export function getRegisterSegments(reg: RegisterDef): RegisterSegment[] {
+  if (reg.segments && reg.segments.length > 0) {
+    return reg.segments;
+  }
+  return [{ address: reg.address, length: reg.length, code: reg.code }];
+}
+
+export function formatRegisterAddressSummary(reg: RegisterDef): string {
+  const segs = getRegisterSegments(reg);
+  return segs.map((s) => formatAddressHex(s.address)).join(' + ');
+}
+
+export interface BatchReadSlice {
+  reg: RegisterDef;
+  chunkOffset: number;
+  targetOffset: number;
+  length: number;
+  segmentIndex: number;
+  segmentCount: number;
+}
+
 export interface BatchReadChunk {
   func: ModbusFunctionCode;
   startAddress: number;
   quantity: number;
   registers: RegisterDef[];
+  slices: BatchReadSlice[];
 }
 
 /**
- * 将可读寄存器按功能码和严格相邻地址合并为批量读块（不跨越未定义地址空洞，避免从机返回异常 02）
+ * 将可读寄存器按功能码和严格相邻地址合并为批量读块（不跨越未定义地址空洞，避免从机返回异常 02）；
+ * 分段寄存器自动拆分为多段切片参与规划，读取完成后按 targetOffset 拼接。
  */
 export function planBatchReadChunks(registers: RegisterDef[], maxRegsPerChunk = 48): BatchReadChunk[] {
-  const readable = registers
-    .filter((r) => r.access !== 'wo')
-    .slice()
-    .sort((a, b) => (a.readFunc ?? 3) - (b.readFunc ?? 3) || a.address - b.address);
+  interface ReadSegmentEntry {
+    reg: RegisterDef;
+    func: ModbusFunctionCode;
+    address: number;
+    length: number;
+    targetOffset: number;
+    segmentIndex: number;
+    segmentCount: number;
+  }
+
+  const entries: ReadSegmentEntry[] = [];
+  for (const reg of registers) {
+    if (reg.access === 'wo') continue;
+    const func: ModbusFunctionCode = reg.readFunc ?? 3;
+    const segs = getRegisterSegments(reg);
+    let targetOffset = 0;
+    segs.forEach((seg, segIdx) => {
+      entries.push({
+        reg,
+        func,
+        address: seg.address,
+        length: seg.length,
+        targetOffset,
+        segmentIndex: segIdx,
+        segmentCount: segs.length,
+      });
+      targetOffset += seg.length;
+    });
+  }
+
+  entries.sort((a, b) => a.func - b.func || a.address - b.address);
 
   const chunks: BatchReadChunk[] = [];
 
-  for (const reg of readable) {
-    const func: ModbusFunctionCode = reg.readFunc ?? 3;
+  for (const entry of entries) {
     const last = chunks[chunks.length - 1];
     if (
       last &&
-      last.func === func &&
-      last.startAddress + last.quantity === reg.address &&
-      last.quantity + reg.length <= maxRegsPerChunk
+      last.func === entry.func &&
+      last.startAddress + last.quantity === entry.address &&
+      last.quantity + entry.length <= maxRegsPerChunk
     ) {
-      last.quantity += reg.length;
-      last.registers.push(reg);
+      const chunkOffset = entry.address - last.startAddress;
+      last.quantity += entry.length;
+      if (!last.registers.some((r) => r.id === entry.reg.id)) {
+        last.registers.push(entry.reg);
+      }
+      last.slices.push({
+        reg: entry.reg,
+        chunkOffset,
+        targetOffset: entry.targetOffset,
+        length: entry.length,
+        segmentIndex: entry.segmentIndex,
+        segmentCount: entry.segmentCount,
+      });
     } else {
       chunks.push({
-        func,
-        startAddress: reg.address,
-        quantity: reg.length,
-        registers: [reg],
+        func: entry.func,
+        startAddress: entry.address,
+        quantity: entry.length,
+        registers: [entry.reg],
+        slices: [
+          {
+            reg: entry.reg,
+            chunkOffset: 0,
+            targetOffset: entry.targetOffset,
+            length: entry.length,
+            segmentIndex: entry.segmentIndex,
+            segmentCount: entry.segmentCount,
+          },
+        ],
       });
     }
   }
@@ -229,6 +299,8 @@ export function planBatchReadChunks(registers: RegisterDef[], maxRegsPerChunk = 
 export interface BatchWriteItem {
   reg: RegisterDef;
   regs: number[];
+  segmentIndex?: number;
+  segmentCount?: number;
 }
 
 export interface BatchWriteChunk {
@@ -239,33 +311,70 @@ export interface BatchWriteChunk {
 }
 
 /**
- * 规划批量写块：isolatedWrite 寄存器保持独立写入；相邻的普通寄存器自动合并为 0x10 写多寄存器
+ * 规划批量写块：isolatedWrite 及分段寄存器各段保持独立写入（按原址→扩展址顺序）；
+ * 相邻的普通单段寄存器自动合并为 0x10 写多寄存器。
  */
 export function planBatchWriteChunks(items: BatchWriteItem[], maxRegsPerChunk = 48): BatchWriteChunk[] {
-  const sorted = items.slice().sort((a, b) => a.reg.address - b.reg.address);
+  interface WriteSegmentEntry {
+    reg: RegisterDef;
+    address: number;
+    regs: number[];
+    segmentIndex: number;
+    segmentCount: number;
+    isolated: boolean;
+  }
+
+  const expanded: WriteSegmentEntry[] = [];
+  for (const item of items) {
+    const segs = getRegisterSegments(item.reg);
+    const isSegmented = segs.length > 1;
+    let offset = 0;
+    segs.forEach((seg, segIdx) => {
+      expanded.push({
+        reg: item.reg,
+        address: seg.address,
+        regs: item.regs.slice(offset, offset + seg.length),
+        segmentIndex: segIdx,
+        segmentCount: segs.length,
+        isolated: Boolean(item.reg.isolatedWrite) || isSegmented,
+      });
+      offset += seg.length;
+    });
+  }
+
+  expanded.sort((a, b) => a.address - b.address);
   const chunks: BatchWriteChunk[] = [];
 
-  for (const item of sorted) {
+  for (const entry of expanded) {
     const last = chunks[chunks.length - 1];
+    const chunkItem: BatchWriteItem = {
+      reg: entry.reg,
+      regs: entry.regs,
+      segmentIndex: entry.segmentIndex,
+      segmentCount: entry.segmentCount,
+    };
+    const lastHasIsolated = last
+      ? last.items.some((i) => Boolean(i.reg.isolatedWrite) || (i.segmentCount ?? 1) > 1)
+      : false;
     const canMerge =
-      !item.reg.isolatedWrite &&
-      last &&
-      !last.items.some((i) => i.reg.isolatedWrite) &&
-      last.startAddress + last.regs.length === item.reg.address &&
-      last.regs.length + item.regs.length <= maxRegsPerChunk;
+      !entry.isolated &&
+      Boolean(last) &&
+      !lastHasIsolated &&
+      last.startAddress + last.regs.length === entry.address &&
+      last.regs.length + entry.regs.length <= maxRegsPerChunk;
 
-    if (canMerge) {
+    if (canMerge && last) {
       last.func = 16;
-      last.regs = [...last.regs, ...item.regs];
-      last.items.push(item);
+      last.regs = [...last.regs, ...entry.regs];
+      last.items.push(chunkItem);
     } else {
       const defaultFunc: ModbusFunctionCode =
-        item.reg.writeFunc ?? (item.regs.length === 1 ? 6 : 16);
+        entry.reg.writeFunc ?? (entry.regs.length === 1 ? 6 : 16);
       chunks.push({
-        func: item.regs.length > 1 ? 16 : defaultFunc,
-        startAddress: item.reg.address,
-        regs: [...item.regs],
-        items: [item],
+        func: entry.regs.length > 1 ? 16 : defaultFunc,
+        startAddress: entry.address,
+        regs: [...entry.regs],
+        items: [chunkItem],
       });
     }
   }

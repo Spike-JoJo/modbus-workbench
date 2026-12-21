@@ -10,7 +10,7 @@ import {
   UploadCloud,
   Zap,
 } from 'lucide-react';
-import { formatAddressHex } from '../core/modbusRtu';
+import { formatAddressHex, getRegisterSegments } from '../core/modbusRtu';
 import { QuickConfigView } from './QuickConfigView';
 import type {
   AccessMode,
@@ -154,11 +154,18 @@ export function WorkbenchView({
       if (isQuickSelected && !quickRegisterIdSet.has(r.id)) return false;
       if (accessFilter !== 'all' && r.access !== accessFilter) return false;
       if (!kw) return true;
+      const segMatch = (r.segments ?? []).some(
+        (seg) =>
+          formatAddressHex(seg.address).toLowerCase().includes(kw) ||
+          String(seg.address).includes(kw) ||
+          (seg.code ?? '').toLowerCase().includes(kw)
+      );
       return (
         r.name.toLowerCase().includes(kw) ||
         (r.code ?? '').toLowerCase().includes(kw) ||
         formatAddressHex(r.address).toLowerCase().includes(kw) ||
         String(r.address).includes(kw) ||
+        segMatch ||
         (r.description ?? '').toLowerCase().includes(kw)
       );
     });
@@ -294,7 +301,7 @@ export function WorkbenchView({
           </div>
 
           <div style={{ fontSize: 11, color: 'var(--text-dim)', marginTop: 4 }}>
-            RN8209C 校表 (0x0202，需常规模式)
+            RN8209C 校表 (0x0302，需常规模式)
           </div>
           <div className="quick-btn-row">
             <button
@@ -303,7 +310,7 @@ export function WorkbenchView({
               onClick={() => {
                 setModeFilter('calibration');
                 setSelectedGroup('rn8209_cal');
-                void onQuickModeWrite(0x0202, 6, '开始校表 (CMD_PREPARE=6)');
+                void onQuickModeWrite(0x0302, 6, '开始校表 (CMD_PREPARE=6)');
               }}
             >
               开始校表 (6)
@@ -311,7 +318,7 @@ export function WorkbenchView({
             <button
               className="btn btn-xs btn-warning"
               disabled={!connected || busy}
-              onClick={() => void onQuickModeWrite(0x0202, 7, '结束校表 (CMD_FINISH=7)')}
+              onClick={() => void onQuickModeWrite(0x0302, 7, '结束校表 (CMD_FINISH=7)')}
             >
               结束校表 (7)
             </button>
@@ -358,7 +365,7 @@ export function WorkbenchView({
             <input
               className="input input-sm"
               style={{ width: 200 }}
-              placeholder="搜索名称 / 编号 / 地址 (如 0x0200)..."
+              placeholder="搜索名称 / 编号 / 地址 (如 0x0300)..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
@@ -490,10 +497,26 @@ export function WorkbenchView({
                       {reg.description && <div className="reg-desc">{reg.description}</div>}
                     </td>
                     <td className="mono">
-                      <div>{formatAddressHex(reg.address)}</div>
-                      <div className="val-hex">
-                        Dec {reg.address} · {reg.length} reg
-                      </div>
+                      {reg.segments && reg.segments.length > 1 ? (
+                        <>
+                          {getRegisterSegments(reg).map((seg, segIdx) => (
+                            <div key={`${seg.address}-${segIdx}`}>
+                              {segIdx > 0 ? '+ ' : ''}
+                              {formatAddressHex(seg.address)} ({seg.length})
+                            </div>
+                          ))}
+                          <div className="val-hex">
+                            共 {reg.length} reg · {reg.length * 2}B
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div>{formatAddressHex(reg.address)}</div>
+                          <div className="val-hex">
+                            Dec {reg.address} · {reg.length} reg
+                          </div>
+                        </>
+                      )}
                     </td>
                     <td className="mono" style={{ fontSize: 11.5 }}>
                       {canRead && <div>R: 0x{readFc.toString(16).padStart(2, '0').toUpperCase()}</div>}

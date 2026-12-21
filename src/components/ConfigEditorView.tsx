@@ -14,7 +14,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { validateProtocolConfig } from '../config/schemaValidator';
-import { formatAddressHex } from '../core/modbusRtu';
+import { formatAddressHex, formatRegisterAddressSummary } from '../core/modbusRtu';
 import type {
   AccessMode,
   ByteOrder,
@@ -247,11 +247,18 @@ export function ConfigEditorView({
   const filteredRegs = config.registers.filter((r) => {
     const kw = search.trim().toLowerCase();
     if (!kw) return true;
+    const segMatch = (r.segments ?? []).some(
+      (seg) =>
+        formatAddressHex(seg.address).toLowerCase().includes(kw) ||
+        String(seg.address).includes(kw) ||
+        (seg.code ?? '').toLowerCase().includes(kw)
+    );
     return (
       r.name.toLowerCase().includes(kw) ||
       (r.code ?? '').toLowerCase().includes(kw) ||
       formatAddressHex(r.address).toLowerCase().includes(kw) ||
-      String(r.address).includes(kw)
+      String(r.address).includes(kw) ||
+      segMatch
     );
   });
 
@@ -555,7 +562,9 @@ export function ConfigEditorView({
                         </td>
                         <td>{config.groups.find((g) => g.id === r.group)?.name ?? r.group}</td>
                         <td className="mono">
-                          {formatAddressHex(r.address)} ({r.address})
+                          {r.segments && r.segments.length > 1
+                            ? formatRegisterAddressSummary(r)
+                            : `${formatAddressHex(r.address)} (${r.address})`}
                         </td>
                         <td className="mono">{r.length}</td>
                         <td className="mono">
@@ -652,6 +661,12 @@ export function ConfigEditorView({
                 <label>地址 (支持 0x 十六进制或十进制)</label>
                 <input
                   className="input mono"
+                  disabled={Boolean(editingReg.segments && editingReg.segments.length > 1)}
+                  title={
+                    editingReg.segments && editingReg.segments.length > 1
+                      ? '分段寄存器的地址与长度请在 JSON 源码模式中编辑 segments'
+                      : undefined
+                  }
                   value={String(editingReg.address)}
                   onChange={(e) => {
                     const raw = e.target.value.trim();
@@ -671,6 +686,12 @@ export function ConfigEditorView({
                   min={1}
                   max={125}
                   className="input mono"
+                  disabled={Boolean(editingReg.segments && editingReg.segments.length > 1)}
+                  title={
+                    editingReg.segments && editingReg.segments.length > 1
+                      ? '分段寄存器的地址与长度请在 JSON 源码模式中编辑 segments'
+                      : undefined
+                  }
                   value={editingReg.length}
                   onChange={(e) =>
                     setEditingReg({ ...editingReg, length: Math.max(1, Number(e.target.value) || 1) })

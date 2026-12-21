@@ -17,7 +17,7 @@ import {
   Wrench,
   Zap,
 } from 'lucide-react';
-import { formatAddressHex } from '../core/modbusRtu';
+import { formatRegisterAddressSummary } from '../core/modbusRtu';
 import type {
   QuickSectionDef,
   QuickSectionIcon,
@@ -260,7 +260,7 @@ export function QuickConfigView({
           <div className="quick-field-title">
             <span className="quick-field-name">{reg.name}</span>
             {reg.code && <span className="val-hex">{reg.code}</span>}
-            <span className="val-hex">{formatAddressHex(reg.address)}</span>
+            <span className="val-hex">{formatRegisterAddressSummary(reg)}</span>
             {relationBadge && (
               <span
                 className={`quick-rel-badge ${
@@ -333,7 +333,7 @@ export function QuickConfigView({
                   : reg.dataType === 'mac'
                     ? '02:11:22:33:44:55'
                     : reg.dataType === 'string'
-                      ? `输入 ${reg.name}（留空可清空）`
+                      ? `输入 ${reg.name}（最多 ${reg.length * 2}B，留空可清空）`
                       : `输入 ${reg.name}`
               }
               value={draft}
@@ -393,7 +393,7 @@ export function QuickConfigView({
             className="kpi-refresh-btn"
             disabled={!connected || busy}
             onClick={() => void onReadSingle(reg)}
-            title={`读取 ${reg.name} (${reg.code ?? formatAddressHex(reg.address)})`}
+            title={`读取 ${reg.name} (${reg.code ?? formatRegisterAddressSummary(reg)})`}
           >
             <RefreshCw size={11} />
           </button>
@@ -406,7 +406,7 @@ export function QuickConfigView({
         </div>
         <div className="kpi-meta">
           <span className="val-hex">
-            {reg.code} · {formatAddressHex(reg.address)}
+            {reg.code} · {formatRegisterAddressSummary(reg)}
           </span>
           {swHint && <span className="kpi-hint">{swHint}</span>}
           {renderFeedbackPill(fb)}
