@@ -1,7 +1,7 @@
-import { Activity, Cpu, Lock, Plug, PlugZap, Settings2, Terminal, Unlock } from 'lucide-react';
+import { Activity, Cpu, Lock, Plug, PlugZap, Settings2, Terminal, Unlock, Upload } from 'lucide-react';
 import type { SerialConnectionState } from '../types/serial';
 
-export type ActiveTab = 'workbench' | 'config' | 'logs';
+export type ActiveTab = 'workbench' | 'ymodem' | 'config' | 'logs';
 
 interface TopBarProps {
   activeTab: ActiveTab;
@@ -22,6 +22,8 @@ interface TopBarProps {
   relayPort?: number;
   relayClientCount?: number;
   protocolName: string;
+  ymodemActive?: boolean;
+  ymodemPercent?: number;
 }
 
 const BAUD_RATES = [4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
@@ -45,6 +47,8 @@ export function TopBar({
   relayPort = 19000,
   relayClientCount = 0,
   protocolName,
+  ymodemActive = false,
+  ymodemPercent = 0,
 }: TopBarProps) {
   const dotClass = !serialState.connected
     ? 'brand-dot'
@@ -68,6 +72,14 @@ export function TopBar({
           >
             <Activity size={14} />
             工作台
+          </button>
+          <button
+            className={`nav-tab ${activeTab === 'ymodem' ? 'active' : ''}`}
+            onClick={() => onTabChange('ymodem')}
+          >
+            <Upload size={14} />
+            YMODEM 升级
+            {ymodemActive && <span className="badge-relay-live">{ymodemPercent}%</span>}
           </button>
           {canEditConfig && (
             <button

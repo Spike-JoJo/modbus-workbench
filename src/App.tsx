@@ -4,6 +4,7 @@ import { ConfigEditorView } from './components/ConfigEditorView';
 import { LogMonitorView } from './components/LogMonitorView';
 import { TopBar, type ActiveTab } from './components/TopBar';
 import { WorkbenchView } from './components/WorkbenchView';
+import { YmodemView } from './components/YmodemView';
 import {
   getDefaultProtocolConfig,
   loadSavedProtocolConfig,
@@ -28,13 +29,47 @@ import {
   planBatchWriteChunks,
   type BatchWriteItem,
 } from './core/modbusRtu';
+import { stripAnsi } from './core/ansiParser';
+import { formatYmodemFileNameWithMd5 } from './core/md5';
 import { SerialModbusManager } from './core/serialManager';
+import {
+  CONSOLE_EXITED_REGEX,
+  CONSOLE_MENU_END_REGEX,
+  CONSOLE_MENU_REGEX,
+  CONSOLE_WAITING_PROMPT_REGEX,
+  YMODEM_C,
+  YmodemCancelledError,
+  YmodemSender,
+  type YmodemTransport,
+} from './core/ymodem';
 import type { LogRelayConfig, LogRelayUiState } from './types/logRelay';
 import type { ProtocolConfig, RegisterDef, RegisterFeedback, RegisterRuntimeValue } from './types/protocol';
 import type { LogEntry, ModbusPacketEntry, SerialConnectionState } from './types/serial';
+import {
+  DEFAULT_YMODEM_OPTIONS,
+  type YmodemEventEntry,
+  type YmodemOptions,
+  type YmodemProgress,
+  type YmodemSelectedFile,
+} from './types/ymodem';
 
 const MAX_LOGS = 2000;
 const MAX_PACKETS = 800;
+const MAX_YMODEM_EVENTS = 500;
+
+const INITIAL_YMODEM_PROGRESS: YmodemProgress = {
+  stage: 'idle',
+  fileName: '',
+  fileSize: 0,
+  bytesSent: 0,
+  packetsSent: 0,
+  totalPackets: 0,
+  retries: 0,
+  speedBps: 0,
+  startedAt: null,
+  elapsedMs: 0,
+  message: '尚未开始传输。请选择待下发文件并连接串口。',
+};
 
 export function App() {
   const [isLocal] = useState<boolean>(() => isLocalEnvironment());
@@ -89,7 +124,29 @@ export function App() {
   const [pollIntervalMs, setPollIntervalMs] = useState(1000);
   const [toast, setToast] = useState<string | null>(null);
 
+  const [ymodemFile, setYmodemFile] = useState<YmodemSelectedFile | null>(null);
+  const [ymodemAutoAppendMd5, setYmodemAutoAppendMd5] = useState(true);
+  const [ymodemWireFileName, setYmodemWireFileName] = useState('');
+  const [ymodemOptions, setYmodemOptions] = useState<YmodemOptions>(() => ({
+    ...DEFAULT_YMODEM_OPTIONS,
+  }));
+  const [ymodemProgress, setYmodemProgress] = useState<YmodemProgress>(INITIAL_YMODEM_PROGRESS);
+  const [ymodemEvents, setYmodemEvents] = useState<YmodemEventEntry[]>([]);
+  const [ymodemTransferring, setYmodemTransferring] = useState(false);
+
   const managerRef = useRef<SerialModbusManager | null>(null);
+  const ymodemSenderRef = useRef<YmodemSender | null>(null);
+  const ymodemEventIdRef = useRef(1);
+  const activeTabRef = useRef<ActiveTab>(activeTab);
+  activeTabRef.current = activeTab;
+  const ymodemAutoEnterRef = useRef<boolean>(ymodemOptions.autoEnterConsole);
+  ymodemAutoEnterRef.current = ymodemOptions.autoEnterConsole;
+  const ymodemTransferringRef = useRef<boolean>(ymodemTransferring);
+  ymodemTransferringRef.current = ymodemTransferring;
+  const idleConsoleTailRef = useRef('');
+  const idleMenuSendTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const idleMenuRetryTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const idleMenuCooldownUntilRef = useRef(0);
   const relayBridgeRef = useRef<LogRelayBridge | null>(null);
   const relayConfigRef = useRef<LogRelayConfig>(relayConfig);
   relayConfigRef.current = relayConfig;
@@ -332,11 +389,37 @@ export function App() {
 
   // 初始化串口管理器
   useEffect(() => {
+    const clearIdleMenuTimers = () => {
+      if (idleMenuSendTimerRef.current !== null) {
+        clearTimeout(idleMenuSendTimerRef.current);
+        idleMenuSendTimerRef.current = null;
+      }
+      if (idleMenuRetryTimerRef.current !== null) {
+        clearInterval(idleMenuRetryTimerRef.current);
+        idleMenuRetryTimerRef.current = null;
+      }
+    };
+
+    const appendYmodemEvent = (level: YmodemEventEntry['level'], message: string) => {
+      setYmodemEvents((prev) => {
+        const entry: YmodemEventEntry = {
+          id: ymodemEventIdRef.current++,
+          timestamp: Date.now(),
+          level,
+          message,
+        };
+        const next = [...prev, entry];
+        return next.length > MAX_YMODEM_EVENTS ? next.slice(next.length - MAX_YMODEM_EVENTS) : next;
+      });
+    };
+
     const mgr = new SerialModbusManager({
       onStateChange: (st) => {
         setSerialState(st);
         if (!st.connected) {
           setPolling(false);
+          clearIdleMenuTimers();
+          idleConsoleTailRef.current = '';
         }
       },
       onLog: (entry) => {
@@ -347,6 +430,93 @@ export function App() {
         relayBridgeRef.current?.enqueue(entry);
         if (entry.source === 'parse_fail') {
           setParseFailCount((c) => c + 1);
+        }
+
+        // 在「YMODEM 升级」页签待机时，若开启了自动响应菜单，则检测到 SerialConsole 菜单即自动发 '1' 留住升级窗口
+        if (
+          entry.source === 'device' &&
+          activeTabRef.current === 'ymodem' &&
+          ymodemAutoEnterRef.current &&
+          !ymodemTransferringRef.current &&
+          !mgr.isRawSessionActive()
+        ) {
+          // 收到独立 'C' 握手字节说明主板已在等待 YMODEM，立即停止待机补发
+          if (entry.rawBytes.length > 0 && entry.rawBytes.every((b) => b === YMODEM_C)) {
+            clearIdleMenuTimers();
+            idleConsoleTailRef.current = '';
+            return;
+          }
+
+          const clean = stripAnsi(entry.text).replace(/\0/g, '');
+          idleConsoleTailRef.current = (idleConsoleTailRef.current + clean).slice(-1024);
+
+          if (CONSOLE_WAITING_PROMPT_REGEX.test(idleConsoleTailRef.current)) {
+            clearIdleMenuTimers();
+            idleConsoleTailRef.current = '';
+            appendYmodemEvent('rx', '主板已进入 YMODEM 等待接收状态，点击「开始 YMODEM 下发」即可立即传输');
+            return;
+          }
+
+          if (CONSOLE_EXITED_REGEX.test(clean)) {
+            clearIdleMenuTimers();
+            idleConsoleTailRef.current = '';
+            idleMenuCooldownUntilRef.current = 0;
+            return;
+          }
+
+          if (Date.now() < idleMenuCooldownUntilRef.current) {
+            return;
+          }
+
+          const scheduleIdleSend = (delayMs: number) => {
+            if (idleMenuSendTimerRef.current !== null) {
+              clearTimeout(idleMenuSendTimerRef.current);
+            }
+            idleMenuSendTimerRef.current = setTimeout(() => {
+              idleMenuSendTimerRef.current = null;
+              if (
+                activeTabRef.current !== 'ymodem' ||
+                !ymodemAutoEnterRef.current ||
+                ymodemTransferringRef.current ||
+                mgr.isRawSessionActive() ||
+                !mgr.getState().connected
+              ) {
+                return;
+              }
+              idleMenuCooldownUntilRef.current = Date.now() + 2500;
+              idleConsoleTailRef.current = '';
+              let attempts = 1;
+              appendYmodemEvent('tx', "待机检测到主板 SerialConsole 菜单，自动发送 '1' 进入升级等待状态");
+              showToast("检测到主板升级菜单，已自动发送 '1' 进入 YMODEM 等待状态");
+              void mgr.sendRawText('1').catch(() => {});
+
+              if (idleMenuRetryTimerRef.current !== null) {
+                clearInterval(idleMenuRetryTimerRef.current);
+              }
+              idleMenuRetryTimerRef.current = setInterval(() => {
+                if (
+                  attempts >= 4 ||
+                  activeTabRef.current !== 'ymodem' ||
+                  !ymodemAutoEnterRef.current ||
+                  ymodemTransferringRef.current ||
+                  mgr.isRawSessionActive() ||
+                  !mgr.getState().connected
+                ) {
+                  clearIdleMenuTimers();
+                  return;
+                }
+                attempts++;
+                appendYmodemEvent('tx', `主板尚未回应，待机补发 '1' (第 ${attempts}/4 次)`);
+                void mgr.sendRawText('1').catch(() => {});
+              }, 400);
+            }, delayMs);
+          };
+
+          if (CONSOLE_MENU_END_REGEX.test(idleConsoleTailRef.current)) {
+            scheduleIdleSend(45);
+          } else if (CONSOLE_MENU_REGEX.test(idleConsoleTailRef.current) && idleMenuSendTimerRef.current === null) {
+            scheduleIdleSend(120);
+          }
         }
       },
       onPacket: (pkt) => {
@@ -367,6 +537,8 @@ export function App() {
     managerRef.current = mgr;
 
     return () => {
+      clearIdleMenuTimers();
+      void ymodemSenderRef.current?.cancel('应用关闭');
       void mgr.disconnect();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -838,6 +1010,165 @@ export function App() {
     }
   };
 
+  const handleSelectYmodemFile = (file: YmodemSelectedFile | null, nextWireName: string) => {
+    setYmodemFile(file);
+    setYmodemWireFileName(nextWireName);
+    setYmodemProgress(
+      file
+        ? {
+            ...INITIAL_YMODEM_PROGRESS,
+            fileName: nextWireName,
+            fileSize: file.size,
+            message: `已就绪：${nextWireName} (${file.size.toLocaleString()} B)，点击「开始 YMODEM 下发」等待主板握手。`,
+          }
+        : INITIAL_YMODEM_PROGRESS
+    );
+  };
+
+  const handleYmodemAutoAppendMd5Change = (enabled: boolean) => {
+    setYmodemAutoAppendMd5(enabled);
+    if (ymodemFile) {
+      const formatted = formatYmodemFileNameWithMd5(
+        ymodemFile.originalName,
+        ymodemFile.md5Hex,
+        enabled,
+        120
+      );
+      setYmodemWireFileName(formatted.wireName);
+    }
+  };
+
+  const handleStartYmodemTransfer = async () => {
+    const mgr = managerRef.current;
+    if (!mgr || !serialState.connected) {
+      showToast('请先连接串口');
+      return;
+    }
+    if (!ymodemFile) {
+      showToast('请先选择待下发的文件');
+      return;
+    }
+    const targetName = ymodemWireFileName.trim();
+    if (!targetName) {
+      showToast('实际传输文件名不能为空');
+      return;
+    }
+    if (ymodemTransferring || ymodemSenderRef.current) {
+      showToast('已有 YMODEM 传输任务正在进行');
+      return;
+    }
+
+    if (polling) {
+      setPolling(false);
+      showToast('已自动停止 Modbus 定时轮询以进行 YMODEM 文件下发');
+    }
+
+    // 清理待机菜单自动发送定时器，避免与即将启动的 YmodemSender 冲突
+    if (idleMenuSendTimerRef.current !== null) {
+      clearTimeout(idleMenuSendTimerRef.current);
+      idleMenuSendTimerRef.current = null;
+    }
+    if (idleMenuRetryTimerRef.current !== null) {
+      clearInterval(idleMenuRetryTimerRef.current);
+      idleMenuRetryTimerRef.current = null;
+    }
+    idleConsoleTailRef.current = '';
+
+    let rxListener: ((chunk: Uint8Array) => void) | null = null;
+    let sender: YmodemSender | null = null;
+    let releaseRaw: (() => void) | null = null;
+
+    try {
+      releaseRaw = mgr.acquireRawSession(
+        (chunk) => rxListener?.(chunk),
+        (reason) => {
+          void sender?.cancel(reason);
+        }
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+      return;
+    }
+
+    const transport: YmodemTransport = {
+      write: (bytes) => mgr.sendRawBytes(bytes),
+      subscribeRx: (listener) => {
+        rxListener = listener;
+        return () => {
+          if (rxListener === listener) {
+            rxListener = null;
+          }
+        };
+      },
+      onConsoleBytes: (bytes) => mgr.pushConsoleBytesToLog(bytes),
+    };
+
+    sender = new YmodemSender(transport, ymodemOptions, {
+      onProgress: (p) => setYmodemProgress(p),
+      onEvent: (ev) => {
+        setYmodemEvents((prev) => {
+          const entry: YmodemEventEntry = { ...ev, id: ymodemEventIdRef.current++ };
+          const next = [...prev, entry];
+          return next.length > MAX_YMODEM_EVENTS ? next.slice(next.length - MAX_YMODEM_EVENTS) : next;
+        });
+      },
+    });
+
+    ymodemSenderRef.current = sender;
+    setYmodemTransferring(true);
+
+    try {
+      const result = await sender.sendFile(targetName, ymodemFile.data);
+      if (result.stage === 'completed') {
+        showToast(`YMODEM 下发完成：${targetName}`);
+      } else if (result.stage === 'cancelled') {
+        showToast('YMODEM 传输已取消');
+      }
+    } catch (err) {
+      if (!(err instanceof YmodemCancelledError)) {
+        showToast(`YMODEM 下发失败：${err instanceof Error ? err.message : String(err)}`);
+      }
+    } finally {
+      releaseRaw();
+      if (ymodemSenderRef.current === sender) {
+        ymodemSenderRef.current = null;
+      }
+      setYmodemTransferring(false);
+    }
+  };
+
+  const handleCancelYmodemTransfer = async () => {
+    if (!ymodemSenderRef.current) return;
+    await ymodemSenderRef.current.cancel('用户手动取消了 YMODEM 传输');
+  };
+
+  const handleSendConsoleChar = async (text: string, label: string) => {
+    const mgr = managerRef.current;
+    if (!mgr || !serialState.connected) return;
+    try {
+      await mgr.sendRawText(text);
+      showToast(`已发送：${label}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleTriggerMockMenu = () => {
+    try {
+      managerRef.current?.triggerMockBootMenu();
+      showToast('已触发 Mock 主板 SerialConsole 上电菜单');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const ymodemPercent =
+    ymodemProgress.stage === 'completed'
+      ? 100
+      : ymodemProgress.fileSize > 0
+        ? Math.min(100, Math.round((ymodemProgress.bytesSent / ymodemProgress.fileSize) * 100))
+        : 0;
+
   const handleTabChange = (tab: ActiveTab) => {
     if (tab === 'config' && !canEditConfig) {
       handleOpenUnlockModal();
@@ -870,6 +1201,8 @@ export function App() {
         relayPort={relayUi.status.port}
         relayClientCount={relayUi.status.clientCount}
         protocolName={config.protocolName}
+        ymodemActive={ymodemTransferring}
+        ymodemPercent={ymodemPercent}
       />
 
       {activeTab === 'workbench' && (
@@ -883,7 +1216,7 @@ export function App() {
           selectedIds={selectedIds}
           polling={polling}
           pollIntervalMs={pollIntervalMs}
-          busy={busy}
+          busy={busy || ymodemTransferring}
           onDraftChange={(id, val) => {
             setDraftInputs((prev) => ({ ...prev, [id]: val }));
             setDirtyIds((prev) => new Set(prev).add(id));
@@ -913,6 +1246,45 @@ export function App() {
           onTogglePolling={handleTogglePolling}
           onPollIntervalChange={setPollIntervalMs}
           onQuickModeWrite={handleQuickModeWrite}
+        />
+      )}
+
+      {activeTab === 'ymodem' && (
+        <YmodemView
+          serialState={serialState}
+          selectedFile={ymodemFile}
+          autoAppendMd5={ymodemAutoAppendMd5}
+          wireFileName={ymodemWireFileName}
+          options={ymodemOptions}
+          progress={ymodemProgress}
+          events={ymodemEvents}
+          logs={logs}
+          transferring={ymodemTransferring}
+          onSelectFile={handleSelectYmodemFile}
+          onAutoAppendMd5Change={handleYmodemAutoAppendMd5Change}
+          onWireFileNameChange={setYmodemWireFileName}
+          onOptionsChange={(partial) => setYmodemOptions((prev) => ({ ...prev, ...partial }))}
+          onStartTransfer={() => void handleStartYmodemTransfer()}
+          onCancelTransfer={() => void handleCancelYmodemTransfer()}
+          onClearEvents={() => setYmodemEvents([])}
+          onClearLogs={() => {
+            setLogs([]);
+            setParseFailCount(0);
+          }}
+          onSendConsoleChar={(text, label) => void handleSendConsoleChar(text, label)}
+          onTriggerMockMenu={handleTriggerMockMenu}
+          onConnectSerial={() => void handleConnectSerial()}
+          onConnectMock={() => void handleConnectMock()}
+          onApplyRecommendedSerial={() => {
+            managerRef.current?.updateSerialParams({
+              baudRate: 115200,
+              dataBits: 8,
+              stopBits: 1,
+              parity: 'none',
+            });
+            showToast('已将串口参数设为 115200 8N1');
+          }}
+          onNotify={showToast}
         />
       )}
 

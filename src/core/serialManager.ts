@@ -16,6 +16,7 @@ import {
 } from './modbusRtu';
 import { AnsiStreamParser, parseAnsiText } from './ansiParser';
 import { MixedStreamSplitter } from './streamSplitter';
+import { MockYmodemBoardReceiver } from './ymodemMockReceiver';
 
 export interface SerialManagerListeners {
   onStateChange: (state: SerialConnectionState) => void;
@@ -37,6 +38,10 @@ export class SerialModbusManager {
   private mockLogTimer: ReturnType<typeof setInterval> | null = null;
   private mockRegs = new Map<number, number>();
   private mockAccuMode = 0;
+  private mockYmodem: MockYmodemBoardReceiver | null = null;
+
+  private rawRxHandler: ((chunk: Uint8Array) => void) | null = null;
+  private rawDisconnectHandler: ((reason: string) => void) | null = null;
 
   private seqId = 1;
   private queue: QueuedTransaction[] = [];
@@ -134,9 +139,19 @@ export class SerialModbusManager {
     this.emitSystemLog('已连接 Mock 虚拟充电桩（会周期性混入带 ANSI 颜色的设备日志，用于验证帧分离）');
 
     const encoder = new TextEncoder();
+    this.mockYmodem = new MockYmodemBoardReceiver((bytes) => {
+      if (!this.state.connected || this.state.mode !== 'mock') return;
+      if (this.rawRxHandler) {
+        this.rawRxHandler(bytes);
+      } else {
+        this.splitter.push(bytes);
+      }
+    });
+
     let tick = 0;
     this.mockLogTimer = setInterval(() => {
       if (!this.state.connected || this.state.mode !== 'mock') return;
+      if (this.rawRxHandler || (this.mockYmodem && this.mockYmodem.getState() !== 'idle')) return;
       tick++;
       const sampleLogs = [
         `\x1b[32m[I/chg]\x1b[0m CP=11.98V state=IDLE accu_mode=${this.mockAccuMode} tick=${tick}\r\n`,
@@ -153,6 +168,20 @@ export class SerialModbusManager {
     if (this.mockLogTimer !== null) {
       clearInterval(this.mockLogTimer);
       this.mockLogTimer = null;
+    }
+
+    if (this.mockYmodem) {
+      this.mockYmodem.reset();
+      this.mockYmodem = null;
+    }
+
+    if (this.rawDisconnectHandler) {
+      const cb = this.rawDisconnectHandler;
+      this.rawRxHandler = null;
+      this.rawDisconnectHandler = null;
+      cb('串口已断开');
+    } else {
+      this.rawRxHandler = null;
     }
 
     this.rejectAllPending('串口已断开');
@@ -277,6 +306,10 @@ export class SerialModbusManager {
     if (!this.state.connected) throw new Error('串口未连接');
     const bytes = new TextEncoder().encode(text);
     if (this.state.mode === 'mock') {
+      if (this.mockYmodem && this.mockYmodem.getState() !== 'idle') {
+        this.mockYmodem.feedFromHost(bytes);
+        return;
+      }
       this.splitter.push(new TextEncoder().encode(`\x1b[35m[MOCK-ECHO]\x1b[0m ${text}`));
       return;
     }
@@ -284,9 +317,74 @@ export class SerialModbusManager {
     await this.writer.write(bytes);
   }
 
+  /** 发送原始二进制字节（供 YMODEM 等二进制协议使用） */
+  async sendRawBytes(bytes: Uint8Array): Promise<void> {
+    if (!this.state.connected) throw new Error('串口未连接');
+    if (this.state.mode === 'mock') {
+      this.mockYmodem?.feedFromHost(bytes);
+      return;
+    }
+    if (!this.writer) throw new Error('串口写通道不可用');
+    await this.writer.write(bytes);
+  }
+
+  isRawSessionActive(): boolean {
+    return this.rawRxHandler !== null;
+  }
+
+  /**
+   * 独占串口原始收发通道（用于 YMODEM 传输）。
+   * 独占期间会暂停 Modbus 队列并绕过 MixedStreamSplitter，防止协议帧被分流或干扰。
+   */
+  acquireRawSession(
+    onRx: (chunk: Uint8Array) => void,
+    onDisconnect?: (reason: string) => void
+  ): () => void {
+    if (!this.state.connected) {
+      throw new Error('串口未连接');
+    }
+    if (this.rawRxHandler !== null) {
+      throw new Error('串口已被其他文件传输会话占用');
+    }
+
+    this.rejectAllPending('已切换至 YMODEM 文件下发，Modbus 请求已暂停');
+    this.splitter.reset();
+    this.rawRxHandler = onRx;
+    this.rawDisconnectHandler = onDisconnect ?? null;
+
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      if (this.rawRxHandler === onRx) {
+        this.rawRxHandler = null;
+      }
+      if (this.rawDisconnectHandler === (onDisconnect ?? null)) {
+        this.rawDisconnectHandler = null;
+      }
+    };
+  }
+
+  /** 在 YMODEM 控制台/握手阶段将主板打印的文本透传回日志流 */
+  pushConsoleBytesToLog(bytes: Uint8Array): void {
+    if (bytes.length === 0) return;
+    this.splitter.push(bytes);
+  }
+
+  /** Mock 模式下模拟主板上电打印 SerialConsole 升级菜单 */
+  triggerMockBootMenu(): void {
+    if (!this.state.connected || this.state.mode !== 'mock') {
+      throw new Error('仅在「模拟设备」连接状态下支持模拟主板升级菜单');
+    }
+    this.mockYmodem?.startBootMenu();
+  }
+
   private enqueueRequest(req: PendingModbusRequest): Promise<ParsedModbusResponse> {
     if (!this.state.connected) {
       return Promise.reject(new Error('串口未连接'));
+    }
+    if (this.rawRxHandler !== null) {
+      return Promise.reject(new Error('当前正在进行 YMODEM 文件下发，已暂停 Modbus 通信'));
     }
     return new Promise<ParsedModbusResponse>((resolve, reject) => {
       this.queue.push({ req, resolve, reject });
@@ -383,7 +481,11 @@ export class SerialModbusManager {
         const { value, done } = await this.reader.read();
         if (done) break;
         if (value && value.length > 0) {
-          this.splitter.push(value);
+          if (this.rawRxHandler) {
+            this.rawRxHandler(value);
+          } else {
+            this.splitter.push(value);
+          }
         }
       }
     } catch (err) {

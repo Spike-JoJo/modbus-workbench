@@ -1435,3 +1435,464 @@ body,
     grid-template-columns: 1fr;
   }
 }
+
+
+/* ==================== YMODEM File Transfer View ==================== */
+.ymodem-shell {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  padding: 12px 14px;
+  gap: 10px;
+}
+
+.ymodem-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  flex-wrap: wrap;
+}
+
+.ymodem-banner-left,
+.ymodem-banner-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ymodem-subtext {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.ymodem-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  color: #fde68a;
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+
+.ymodem-notice code,
+.ymodem-inline-warn code,
+.ymodem-usage-tip code {
+  font-family: var(--mono);
+  background: rgba(15, 23, 42, 0.7);
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-size: 11.5px;
+}
+
+.ymodem-grid {
+  display: grid;
+  grid-template-columns: minmax(420px, 1.1fr) minmax(360px, 1fr);
+  gap: 12px;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.ymodem-left-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.ymodem-right-col {
+  display: grid;
+  grid-template-rows: 1fr 1fr;
+  gap: 10px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.ymodem-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 0;
+}
+
+.ymodem-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ymodem-dropzone {
+  border: 1.5px dashed var(--border-strong);
+  border-radius: 7px;
+  padding: 14px;
+  background: var(--bg-root);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.ymodem-dropzone:hover:not(.disabled),
+.ymodem-dropzone.dragging {
+  border-color: var(--accent);
+  background: rgba(59, 130, 246, 0.08);
+}
+
+.ymodem-dropzone.disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.ymodem-drop-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-muted);
+  text-align: center;
+  padding: 8px 0;
+}
+
+.ymodem-drop-hint {
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+
+.ymodem-file-summary {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.ymodem-file-icon {
+  color: var(--accent);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.ymodem-file-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ymodem-file-name {
+  font-weight: 600;
+  color: #f8fafc;
+  word-break: break-all;
+}
+
+.ymodem-file-stats {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.ymodem-file-md5 {
+  font-size: 11.5px;
+  color: var(--text-dim);
+  word-break: break-all;
+}
+
+.ymodem-inline-warn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 5px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  color: #fde68a;
+  font-size: 12px;
+}
+
+.ymodem-name-config {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ymodem-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.ymodem-wirename-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ymodem-field-label {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.ymodem-wirename-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ymodem-wirename-hints {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  flex-wrap: wrap;
+}
+
+.ymodem-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 4px;
+}
+
+.ymodem-pill.ok {
+  background: rgba(34, 197, 94, 0.14);
+  color: #86efac;
+  border: 1px solid rgba(34, 197, 94, 0.3);
+}
+
+.ymodem-pill.warn {
+  background: rgba(245, 158, 11, 0.14);
+  color: #fde68a;
+  border: 1px solid rgba(245, 158, 11, 0.3);
+}
+
+.ymodem-text-danger {
+  color: var(--danger);
+}
+
+.ymodem-text-dim {
+  color: var(--text-dim);
+}
+
+.ymodem-params-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.ymodem-inline-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.ymodem-advanced-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(90px, 1fr));
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.ymodem-console-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.ymodem-stage-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.ymodem-stage-badge.tone-neutral {
+  background: var(--bg-panel-2);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+}
+
+.ymodem-stage-badge.tone-info {
+  background: rgba(59, 130, 246, 0.16);
+  color: #93c5fd;
+  border: 1px solid rgba(59, 130, 246, 0.35);
+}
+
+.ymodem-stage-badge.tone-warn {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fcd34d;
+  border: 1px solid rgba(245, 158, 11, 0.35);
+}
+
+.ymodem-stage-badge.tone-success {
+  background: rgba(34, 197, 94, 0.16);
+  color: #86efac;
+  border: 1px solid rgba(34, 197, 94, 0.35);
+}
+
+.ymodem-stage-badge.tone-error {
+  background: rgba(239, 68, 68, 0.16);
+  color: #fca5a5;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+}
+
+.ymodem-progress-bar-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ymodem-progress-track {
+  flex: 1;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--bg-root);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.ymodem-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.15s ease;
+}
+
+.ymodem-progress-fill.tone-success {
+  background: var(--success);
+}
+
+.ymodem-progress-fill.tone-warn {
+  background: var(--warning);
+}
+
+.ymodem-progress-fill.tone-error {
+  background: var(--danger);
+}
+
+.ymodem-progress-pct {
+  min-width: 40px;
+  text-align: right;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.ymodem-status-line {
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.ymodem-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(140px, 1fr));
+  gap: 8px;
+}
+
+.ymodem-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 10px;
+  background: var(--bg-root);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.ymodem-metric-label {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.ymodem-metric-val {
+  font-size: 12.5px;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.ymodem-usage-tip {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.5;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.ymodem-log-pane {
+  min-height: 0;
+}
+
+.ymodem-empty-log {
+  color: var(--text-dim);
+  padding: 14px;
+  font-size: 12px;
+}
+
+.ymodem-ev-tag {
+  margin-right: 6px;
+  font-weight: 600;
+}
+
+.ymodem-ev-tx {
+  color: #93c5fd;
+}
+
+.ymodem-ev-rx {
+  color: #67e8f9;
+}
+
+.ymodem-ev-success {
+  color: #86efac;
+}
+
+.ymodem-ev-warn {
+  color: #fcd34d;
+}
+
+.ymodem-ev-error {
+  color: #fca5a5;
+}
+
+.ymodem-ev-info {
+  color: var(--text-muted);
+}
+
+@media (max-width: 980px) {
+  .ymodem-grid {
+    grid-template-columns: 1fr;
+    overflow-y: auto;
+  }
+
+  .ymodem-right-col {
+    grid-template-rows: 260px 260px;
+  }
+
+  .ymodem-advanced-grid {
+    grid-template-columns: repeat(2, minmax(100px, 1fr));
+  }
+}
