@@ -1455,7 +1455,7 @@
     {
       "id": "p461_card_enable",
       "code": "P461",
-      "name": "刷卡使能状态",
+      "name": "本地白名单刷卡使能",
       "group": "cloud_and_ext",
       "address": 460,
       "length": 1,
@@ -1463,21 +1463,22 @@
       "writeFunc": 6,
       "access": "rw",
       "dataType": "uint16",
-      "modeTag": "common"
+      "enumMap": { "0": "禁用", "1": "使能" },
+      "modeTag": "common",
+      "description": "控制本地离线/白名单卡启充使能（在线卡鉴权不受此开关影响）"
     },
     {
       "id": "p462_card_online",
       "code": "P462",
-      "name": "在线/离线卡模式",
+      "name": "保留（原在线/离线卡模式）",
       "group": "cloud_and_ext",
       "address": 461,
       "length": 1,
       "readFunc": 3,
-      "writeFunc": 6,
-      "access": "rw",
+      "access": "ro",
       "dataType": "uint16",
-      "enumMap": { "0": "离线", "1": "在线" },
-      "modeTag": "common"
+      "modeTag": "common",
+      "description": "保留地址，读固定返回 0（本地刷卡使能已统一由 P461 控制）"
     },
     {
       "id": "p463_bku_sn",
