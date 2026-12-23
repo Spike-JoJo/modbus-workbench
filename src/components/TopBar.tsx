@@ -1,4 +1,4 @@
-import { Activity, Cpu, Lock, Plug, PlugZap, Settings2, Terminal, Unlock, Upload } from 'lucide-react';
+import { Activity, Bluetooth, Cpu, Lock, Plug, PlugZap, Settings2, Terminal, Unlock, Upload } from 'lucide-react';
 import type { SerialConnectionState } from '../types/serial';
 
 export type ActiveTab = 'workbench' | 'ymodem' | 'config' | 'logs';
@@ -11,6 +11,7 @@ interface TopBarProps {
   onSlaveAddressChange: (addr: number) => void;
   onSerialParamChange: (partial: Partial<SerialConnectionState>) => void;
   onConnectSerial: () => void;
+  onConnectBluetooth: () => void;
   onConnectMock: () => void;
   onDisconnect: () => void;
   parseFailCount: number;
@@ -36,6 +37,7 @@ export function TopBar({
   onSlaveAddressChange,
   onSerialParamChange,
   onConnectSerial,
+  onConnectBluetooth,
   onConnectMock,
   onDisconnect,
   parseFailCount,
@@ -195,6 +197,14 @@ export function TopBar({
             <button className="btn btn-primary" onClick={onConnectSerial}>
               <Plug size={14} />
               连接串口
+            </button>
+            <button
+              className="btn btn-primary"
+              onClick={onConnectBluetooth}
+              title="通过 Web Bluetooth 连接 ESP8684 蓝牙透传 (Service 0xA002)"
+            >
+              <Bluetooth size={14} />
+              连接蓝牙
             </button>
             <button className="btn btn-warning" onClick={onConnectMock} title="无硬件时模拟充电桩响应与混杂日志">
               <PlugZap size={14} />

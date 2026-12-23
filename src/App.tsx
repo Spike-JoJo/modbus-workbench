@@ -612,6 +612,15 @@ export function App() {
     }
   };
 
+  const handleConnectBluetooth = async () => {
+    try {
+      await managerRef.current?.connectWebBluetooth();
+      showToast('蓝牙连接成功');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const handleConnectMock = async () => {
     try {
       await managerRef.current?.connectMock();
@@ -1190,6 +1199,7 @@ export function App() {
         onSlaveAddressChange={setSlaveAddress}
         onSerialParamChange={(p) => managerRef.current?.updateSerialParams(p)}
         onConnectSerial={() => void handleConnectSerial()}
+        onConnectBluetooth={() => void handleConnectBluetooth()}
         onConnectMock={() => void handleConnectMock()}
         onDisconnect={() => void handleDisconnect()}
         parseFailCount={parseFailCount}

@@ -35,7 +35,7 @@ export interface PendingModbusRequest {
 
 export interface SerialConnectionState {
   connected: boolean;
-  mode: 'webserial' | 'mock';
+  mode: 'webserial' | 'webble' | 'mock';
   portLabel: string;
   baudRate: number;
   dataBits: 7 | 8;
@@ -43,6 +43,14 @@ export interface SerialConnectionState {
   parity: 'none' | 'even' | 'odd';
   timeoutMs: number;
   frameGapMs: number;
+}
+
+export interface BleModbusOptions {
+  serviceUuid?: number | string;
+  writeCharUuid?: number | string;
+  writeNoRespCharUuid?: number | string;
+  notifyCharUuid?: number | string;
+  chunkSize?: number;
 }
 
 /* Web Serial API 最小类型补充，确保在标准 TypeScript DOM lib 下无报错 */
@@ -73,8 +81,56 @@ export interface WebSerialNavigator {
   getPorts(): Promise<WebSerialPort[]>;
 }
 
+/* Web Bluetooth API 最小类型补充，确保在标准 TypeScript DOM lib 下无报错 */
+export type WebBluetoothServiceUUID = number | string;
+
+export interface WebBluetoothLEScanFilter {
+  services?: WebBluetoothServiceUUID[];
+  name?: string;
+  namePrefix?: string;
+}
+
+export interface WebBluetoothRequestDeviceOptions {
+  filters?: WebBluetoothLEScanFilter[];
+  optionalServices?: WebBluetoothServiceUUID[];
+  acceptAllDevices?: boolean;
+}
+
+export interface WebBluetoothRemoteGATTCharacteristic extends EventTarget {
+  readonly uuid: string;
+  readonly value?: DataView | null;
+  startNotifications(): Promise<WebBluetoothRemoteGATTCharacteristic>;
+  stopNotifications(): Promise<WebBluetoothRemoteGATTCharacteristic>;
+  writeValueWithResponse?(value: BufferSource): Promise<void>;
+  writeValueWithoutResponse?(value: BufferSource): Promise<void>;
+  writeValue?(value: BufferSource): Promise<void>;
+}
+
+export interface WebBluetoothRemoteGATTService {
+  readonly uuid: string;
+  getCharacteristic(characteristic: WebBluetoothServiceUUID): Promise<WebBluetoothRemoteGATTCharacteristic>;
+}
+
+export interface WebBluetoothRemoteGATTServer {
+  readonly connected: boolean;
+  connect(): Promise<WebBluetoothRemoteGATTServer>;
+  disconnect(): void;
+  getPrimaryService(service: WebBluetoothServiceUUID): Promise<WebBluetoothRemoteGATTService>;
+}
+
+export interface WebBluetoothDevice extends EventTarget {
+  readonly id: string;
+  readonly name?: string;
+  readonly gatt?: WebBluetoothRemoteGATTServer;
+}
+
+export interface WebBluetoothNavigator {
+  requestDevice(options: WebBluetoothRequestDeviceOptions): Promise<WebBluetoothDevice>;
+}
+
 declare global {
   interface Navigator {
     serial?: WebSerialNavigator;
+    bluetooth?: WebBluetoothNavigator;
   }
 }

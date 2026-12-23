@@ -1,9 +1,12 @@
 import type { ModbusFunctionCode } from '../types/protocol';
 import type {
+  BleModbusOptions,
   LogEntry,
   ModbusPacketEntry,
   PendingModbusRequest,
   SerialConnectionState,
+  WebBluetoothDevice,
+  WebBluetoothRemoteGATTCharacteristic,
   WebSerialPort,
 } from '../types/serial';
 import {
@@ -30,11 +33,27 @@ interface QueuedTransaction {
   reject: (err: Error) => void;
 }
 
+export const BLE_MODBUS_DEFAULTS = {
+  serviceUuid: 0xa002,
+  writeCharUuid: 0xc302,
+  writeNoRespCharUuid: 0xc303,
+  notifyCharUuid: 0xc305,
+  chunkSize: 20,
+} as const;
+
 export class SerialModbusManager {
   private port: WebSerialPort | null = null;
   private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   private writer: WritableStreamDefaultWriter<Uint8Array> | null = null;
   private readLoopRunning = false;
+  private bleDevice: WebBluetoothDevice | null = null;
+  private bleWriteChar: WebBluetoothRemoteGATTCharacteristic | null = null;
+  private bleWriteWithResponse = true;
+  private bleNotifyChar: WebBluetoothRemoteGATTCharacteristic | null = null;
+  private bleChunkSize: number = BLE_MODBUS_DEFAULTS.chunkSize;
+  private bleNotifyHandler: ((ev: Event) => void) | null = null;
+  private bleDisconnectHandler: (() => void) | null = null;
+  private savedSerialTiming: { timeoutMs: number; frameGapMs: number } | null = null;
   private mockLogTimer: ReturnType<typeof setInterval> | null = null;
   private mockRegs = new Map<number, number>();
   private mockAccuMode = 0;
@@ -90,6 +109,109 @@ export class SerialModbusManager {
 
   static isWebSerialSupported(): boolean {
     return typeof navigator !== 'undefined' && typeof navigator.serial !== 'undefined';
+  }
+
+  static isWebBluetoothSupported(): boolean {
+    return typeof navigator !== 'undefined' && typeof navigator.bluetooth !== 'undefined';
+  }
+
+  async connectWebBluetooth(options?: BleModbusOptions): Promise<void> {
+    if (!SerialModbusManager.isWebBluetoothSupported()) {
+      throw new Error(
+        '当前浏览器不支持 Web Bluetooth API，请使用桌面端 Chrome / Edge 或 Android Chrome，并通过 localhost / HTTPS 访问。'
+      );
+    }
+    await this.disconnect();
+
+    const serviceUuid = options?.serviceUuid ?? BLE_MODBUS_DEFAULTS.serviceUuid;
+    const writeCharUuid = options?.writeCharUuid ?? BLE_MODBUS_DEFAULTS.writeCharUuid;
+    const writeNoRespCharUuid = options?.writeNoRespCharUuid ?? BLE_MODBUS_DEFAULTS.writeNoRespCharUuid;
+    const notifyCharUuid = options?.notifyCharUuid ?? BLE_MODBUS_DEFAULTS.notifyCharUuid;
+    const chunkSize = Math.max(1, Math.min(244, options?.chunkSize ?? BLE_MODBUS_DEFAULTS.chunkSize));
+
+    const device = await navigator.bluetooth!.requestDevice({
+      filters: [{ services: [serviceUuid] }, { namePrefix: 'AEV' }],
+      optionalServices: [serviceUuid],
+    });
+    if (!device.gatt) {
+      throw new Error('所选蓝牙设备不支持 GATT 服务');
+    }
+
+    const server = await device.gatt.connect();
+    let writeChar: WebBluetoothRemoteGATTCharacteristic | null = null;
+    let writeWithResponse = true;
+    let notifyChar: WebBluetoothRemoteGATTCharacteristic | null = null;
+
+    try {
+      const service = await server.getPrimaryService(serviceUuid);
+      try {
+        writeChar = await service.getCharacteristic(writeCharUuid);
+        writeWithResponse = true;
+      } catch {
+        writeChar = await service.getCharacteristic(writeNoRespCharUuid);
+        writeWithResponse = false;
+      }
+      notifyChar = await service.getCharacteristic(notifyCharUuid);
+
+      const onNotify = (ev: Event) => {
+        const target = ev.target as WebBluetoothRemoteGATTCharacteristic | null;
+        const dv = target?.value;
+        if (!dv || dv.byteLength === 0) return;
+        const chunk = new Uint8Array(dv.buffer.slice(dv.byteOffset, dv.byteOffset + dv.byteLength));
+        if (this.rawRxHandler) {
+          this.rawRxHandler(chunk);
+        } else {
+          this.splitter.push(chunk);
+        }
+      };
+
+      const onDisconnected = () => {
+        if (this.bleDevice !== device) return;
+        this.emitSystemLog('检测到蓝牙设备断开连接');
+        void this.disconnect();
+      };
+
+      notifyChar.addEventListener('characteristicvaluechanged', onNotify);
+      await notifyChar.startNotifications();
+      device.addEventListener('gattserverdisconnected', onDisconnected);
+
+      this.bleDevice = device;
+      this.bleWriteChar = writeChar;
+      this.bleWriteWithResponse = writeWithResponse;
+      this.bleNotifyChar = notifyChar;
+      this.bleChunkSize = chunkSize;
+      this.bleNotifyHandler = onNotify;
+      this.bleDisconnectHandler = onDisconnected;
+      this.savedSerialTiming = {
+        timeoutMs: this.state.timeoutMs,
+        frameGapMs: this.state.frameGapMs,
+      };
+
+      const bleTimeoutMs = Math.max(this.state.timeoutMs, 1500);
+      const bleFrameGapMs = Math.max(this.state.frameGapMs, 80);
+      this.splitter.setFrameGapMs(bleFrameGapMs);
+
+      const devName = device.name?.trim() || 'ESP-AT';
+      this.state = {
+        ...this.state,
+        connected: true,
+        mode: 'webble',
+        portLabel: `BLE ${devName}`,
+        timeoutMs: bleTimeoutMs,
+        frameGapMs: bleFrameGapMs,
+      };
+      this.emitState();
+      this.emitSystemLog(
+        `已连接蓝牙 (${devName}, Service 0x${
+          typeof serviceUuid === 'number' ? serviceUuid.toString(16).toUpperCase() : serviceUuid
+        }, 分片 ${chunkSize}B, 超时 ${bleTimeoutMs}ms)`
+      );
+    } catch (err) {
+      if (device.gatt.connected) {
+        device.gatt.disconnect();
+      }
+      throw err;
+    }
   }
 
   async connectWebSerial(): Promise<void> {
@@ -220,14 +342,55 @@ export class SerialModbusManager {
       this.port = null;
     }
 
+    if (this.bleNotifyChar) {
+      if (this.bleNotifyHandler) {
+        this.bleNotifyChar.removeEventListener('characteristicvaluechanged', this.bleNotifyHandler);
+      }
+      try {
+        if (this.bleDevice?.gatt?.connected) {
+          await this.bleNotifyChar.stopNotifications();
+        }
+      } catch {
+        // ignore
+      }
+      this.bleNotifyChar = null;
+      this.bleNotifyHandler = null;
+    }
+
+    if (this.bleDevice) {
+      const dev = this.bleDevice;
+      this.bleDevice = null;
+      if (this.bleDisconnectHandler) {
+        dev.removeEventListener('gattserverdisconnected', this.bleDisconnectHandler);
+        this.bleDisconnectHandler = null;
+      }
+      try {
+        if (dev.gatt?.connected) {
+          dev.gatt.disconnect();
+        }
+      } catch {
+        // ignore
+      }
+    }
+    this.bleWriteChar = null;
+
+    const restoredTiming = this.savedSerialTiming;
+    this.savedSerialTiming = null;
+    if (restoredTiming) {
+      this.splitter.setFrameGapMs(restoredTiming.frameGapMs);
+    }
+
     if (this.state.connected) {
+      const wasBle = this.state.mode === 'webble';
       this.state = {
         ...this.state,
         connected: false,
         portLabel: '未连接',
+        timeoutMs: restoredTiming?.timeoutMs ?? this.state.timeoutMs,
+        frameGapMs: restoredTiming?.frameGapMs ?? this.state.frameGapMs,
       };
       this.emitState();
-      this.emitSystemLog('串口已断开');
+      this.emitSystemLog(wasBle ? '蓝牙已断开' : '串口已断开');
     }
   }
 
@@ -303,7 +466,7 @@ export class SerialModbusManager {
   }
 
   async sendRawText(text: string): Promise<void> {
-    if (!this.state.connected) throw new Error('串口未连接');
+    if (!this.state.connected) throw new Error('设备未连接');
     const bytes = new TextEncoder().encode(text);
     if (this.state.mode === 'mock') {
       if (this.mockYmodem && this.mockYmodem.getState() !== 'idle') {
@@ -313,15 +476,23 @@ export class SerialModbusManager {
       this.splitter.push(new TextEncoder().encode(`\x1b[35m[MOCK-ECHO]\x1b[0m ${text}`));
       return;
     }
+    if (this.state.mode === 'webble') {
+      await this.writeBleChunked(bytes);
+      return;
+    }
     if (!this.writer) throw new Error('串口不可写');
     await this.writer.write(bytes);
   }
 
   /** 发送原始二进制字节（供 YMODEM 等二进制协议使用） */
   async sendRawBytes(bytes: Uint8Array): Promise<void> {
-    if (!this.state.connected) throw new Error('串口未连接');
+    if (!this.state.connected) throw new Error('设备未连接');
     if (this.state.mode === 'mock') {
       this.mockYmodem?.feedFromHost(bytes);
+      return;
+    }
+    if (this.state.mode === 'webble') {
+      await this.writeBleChunked(bytes);
       return;
     }
     if (!this.writer) throw new Error('串口写通道不可用');
@@ -462,9 +633,34 @@ export class SerialModbusManager {
     }
   }
 
+  private async writeBleChunked(bytes: Uint8Array): Promise<void> {
+    const ch = this.bleWriteChar;
+    if (!ch) throw new Error('蓝牙写通道不可用');
+    for (let offset = 0; offset < bytes.length; offset += this.bleChunkSize) {
+      const slice = bytes.slice(offset, Math.min(offset + this.bleChunkSize, bytes.length));
+      if (this.bleWriteWithResponse && typeof ch.writeValueWithResponse === 'function') {
+        await ch.writeValueWithResponse(slice);
+      } else if (!this.bleWriteWithResponse && typeof ch.writeValueWithoutResponse === 'function') {
+        await ch.writeValueWithoutResponse(slice);
+      } else if (typeof ch.writeValueWithResponse === 'function') {
+        await ch.writeValueWithResponse(slice);
+      } else if (typeof ch.writeValueWithoutResponse === 'function') {
+        await ch.writeValueWithoutResponse(slice);
+      } else if (typeof ch.writeValue === 'function') {
+        await ch.writeValue(slice);
+      } else {
+        throw new Error('蓝牙特征不支持写入操作');
+      }
+    }
+  }
+
   private async writeBytes(bytes: Uint8Array): Promise<void> {
     if (this.state.mode === 'mock') {
       this.handleMockTx(bytes);
+      return;
+    }
+    if (this.state.mode === 'webble') {
+      await this.writeBleChunked(bytes);
       return;
     }
     if (!this.writer) throw new Error('串口写通道不可用');
