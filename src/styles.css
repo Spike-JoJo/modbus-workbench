@@ -63,6 +63,20 @@ body,
   flex-wrap: wrap;
 }
 
+.topbar-connect-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.topbar-port-badge {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .brand {
   display: flex;
   align-items: center;
@@ -1894,5 +1908,280 @@ body,
 
   .ymodem-advanced-grid {
     grid-template-columns: repeat(2, minmax(100px, 1fr));
+  }
+}
+
+/* ==================== Mobile / iOS Bluefy Responsive ==================== */
+@media (max-width: 768px) {
+  html,
+  body,
+  #root {
+    height: auto;
+    min-height: 100%;
+    font-size: 14px;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  .app-shell {
+    height: auto;
+    min-height: 100dvh;
+    overflow-x: hidden;
+    overflow-y: visible;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+    padding: calc(8px + env(safe-area-inset-top)) 10px 8px;
+    gap: 8px;
+  }
+
+  .topbar-left,
+  .topbar-right {
+    width: 100%;
+    gap: 6px;
+  }
+
+  .topbar-left {
+    justify-content: space-between;
+  }
+
+  .brand {
+    font-size: 14px;
+    margin-right: 0;
+  }
+
+  .nav-tabs {
+    width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+  }
+
+  .nav-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .nav-tab {
+    flex: 0 0 auto;
+    padding: 7px 10px;
+    font-size: 12.5px;
+    white-space: nowrap;
+  }
+
+  .topbar-right {
+    justify-content: flex-start;
+  }
+
+  .topbar-connect-actions {
+    width: 100%;
+    display: flex;
+    gap: 8px;
+  }
+
+  .topbar-connect-actions .btn {
+    flex: 1;
+    min-height: 38px;
+    font-size: 13px;
+  }
+
+  .topbar-port-badge {
+    flex: 1;
+    max-width: none;
+    text-align: center;
+    padding: 6px 8px;
+  }
+
+  .btn {
+    min-height: 34px;
+    padding: 6px 10px;
+    font-size: 12.5px;
+  }
+
+  .btn-xs {
+    min-height: 30px;
+    padding: 4px 8px;
+    font-size: 12px;
+  }
+
+  .input,
+  .select,
+  .textarea {
+    min-height: 34px;
+    font-size: 14px;
+  }
+
+  .input-sm,
+  .select-sm {
+    min-height: 32px;
+    font-size: 13px;
+  }
+
+  .main-content {
+    flex-direction: column;
+    overflow: visible;
+    min-height: auto;
+  }
+
+  .sidebar {
+    width: 100%;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    padding: 10px;
+    gap: 10px;
+    overflow: visible;
+  }
+
+  .mode-pill {
+    padding: 7px 6px;
+    font-size: 12.5px;
+  }
+
+  .group-list {
+    flex-direction: row;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    gap: 6px;
+    padding-bottom: 2px;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .group-item {
+    flex: 0 0 auto;
+    padding: 6px 10px;
+    background: var(--bg-root);
+    border-color: var(--border);
+    white-space: nowrap;
+  }
+
+  .group-item-quick {
+    margin-bottom: 0;
+  }
+
+  .quick-card {
+    padding: 8px 10px;
+    gap: 6px;
+  }
+
+  .work-area,
+  .quick-view-shell,
+  .quick-scroll,
+  .editor-shell,
+  .editor-body,
+  .ymodem-shell {
+    overflow: visible;
+    min-height: auto;
+  }
+
+  .toolbar {
+    padding: 8px 10px;
+    gap: 6px;
+  }
+
+  .quick-scroll {
+    padding: 10px;
+  }
+
+  .quick-grid {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .quick-section-header {
+    flex-wrap: wrap;
+    padding: 10px 12px;
+  }
+
+  .quick-section-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  .kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .quick-field-controls {
+    flex-wrap: wrap;
+  }
+
+  .quick-control-input {
+    min-width: 140px;
+  }
+
+  .table-scroll {
+    overflow-x: auto;
+    overflow-y: visible;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .reg-table th,
+  .reg-table td {
+    padding: 7px 8px;
+    font-size: 12.5px;
+  }
+
+  .monitor-grid,
+  .monitor-grid.packets-collapsed {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto;
+    overflow: visible;
+    padding: 10px;
+    gap: 10px;
+  }
+
+  .monitor-pane {
+    min-height: 280px;
+    max-height: 55vh;
+  }
+
+  .ymodem-grid {
+    grid-template-columns: 1fr;
+    overflow: visible;
+    padding: 10px;
+    gap: 10px;
+  }
+
+  .ymodem-left-col,
+  .ymodem-right-col {
+    overflow: visible;
+  }
+
+  .ymodem-right-col {
+    grid-template-rows: 240px 240px;
+  }
+
+  .ymodem-metrics-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .group-editor-row {
+    grid-template-columns: 1fr;
+  }
+
+  .modal-backdrop {
+    padding: 10px;
+    align-items: flex-end;
+  }
+
+  .modal-card,
+  .auth-modal-card {
+    width: 100%;
+    max-height: 85dvh;
+    padding: 14px;
+  }
+
+  .status-toast {
+    left: 10px;
+    right: 10px;
+    bottom: calc(10px + env(safe-area-inset-bottom));
+    max-width: none;
+    padding: 10px 12px;
+    font-size: 13px;
+    line-height: 1.45;
+    word-break: break-word;
   }
 }

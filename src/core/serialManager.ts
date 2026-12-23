@@ -34,12 +34,81 @@ interface QueuedTransaction {
 }
 
 export const BLE_MODBUS_DEFAULTS = {
-  serviceUuid: 0xa002,
-  writeCharUuid: 0xc302,
-  writeNoRespCharUuid: 0xc303,
-  notifyCharUuid: 0xc305,
+  serviceUuid: '0000a002-0000-1000-8000-00805f9b34fb',
+  writeCharUuid: '0000c302-0000-1000-8000-00805f9b34fb',
+  writeNoRespCharUuid: '0000c303-0000-1000-8000-00805f9b34fb',
+  notifyCharUuid: '0000c305-0000-1000-8000-00805f9b34fb',
   chunkSize: 20,
 } as const;
+
+export function toCanonicalBleUuid(uuid: number | string): string {
+  if (typeof uuid === 'number') {
+    return `${uuid.toString(16).padStart(8, '0')}-0000-1000-8000-00805f9b34fb`.toLowerCase();
+  }
+  const trimmed = uuid.trim().toLowerCase();
+  if (/^(0x)?[0-9a-f]{4}$/.test(trimmed)) {
+    const hex = trimmed.replace(/^0x/, '');
+    return `0000${hex}-0000-1000-8000-00805f9b34fb`;
+  }
+  return trimmed;
+}
+
+function toShortBleUuid(canonical: string): string | null {
+  const m = /^0000([0-9a-f]{4})-0000-1000-8000-00805f9b34fb$/i.exec(canonical);
+  return m ? m[1].toLowerCase() : null;
+}
+
+export function isBluefyOrIosWebBle(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const hasBt = typeof navigator.bluetooth !== 'undefined';
+  const isIosUa =
+    /iPhone|iPad|iPod/i.test(ua) ||
+    (/Mac/i.test(ua) && typeof navigator.maxTouchPoints === 'number' && navigator.maxTouchPoints > 1);
+  return /Bluefy/i.test(ua) || (isIosUa && hasBt);
+}
+
+function isUserCancelledBleError(err: unknown): boolean {
+  if (!err) return false;
+  const name = err instanceof Error ? err.name : '';
+  const msg = err instanceof Error ? err.message : String(err);
+  return name === 'NotFoundError' || /cancel/i.test(msg);
+}
+
+export function formatBleErrorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  const name = err instanceof Error ? err.name : '';
+  if (raw.trim() === '2') {
+    return '蓝牙请求失败（错误码 2）：请确认已在 iOS 设置中允许 Bluefy 使用蓝牙、已开启手机蓝牙，且页面通过 HTTPS 打开；如刚授权请重启 Bluefy 后重试。';
+  }
+  if (name === 'NotFoundError' || /cancel/i.test(raw)) {
+    return '已取消选择蓝牙设备';
+  }
+  if (name === 'SecurityError') {
+    return '浏览器阻止了蓝牙访问：请确认页面通过 HTTPS / localhost 打开，且由点击按钮触发。';
+  }
+  return raw || '蓝牙连接失败';
+}
+
+function extractBleNotifyBytes(value: unknown): Uint8Array | null {
+  if (!value) return null;
+  if (value instanceof DataView) {
+    if (value.byteLength === 0) return null;
+    return new Uint8Array(value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength));
+  }
+  if (value instanceof Uint8Array) {
+    return value.byteLength > 0 ? new Uint8Array(value) : null;
+  }
+  if (value instanceof ArrayBuffer) {
+    return value.byteLength > 0 ? new Uint8Array(value.slice(0)) : null;
+  }
+  if (ArrayBuffer.isView(value)) {
+    const view = value as ArrayBufferView;
+    if (view.byteLength === 0) return null;
+    return new Uint8Array(view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength));
+  }
+  return null;
+}
 
 export class SerialModbusManager {
   private port: WebSerialPort | null = null;
@@ -118,46 +187,134 @@ export class SerialModbusManager {
   async connectWebBluetooth(options?: BleModbusOptions): Promise<void> {
     if (!SerialModbusManager.isWebBluetoothSupported()) {
       throw new Error(
-        '当前浏览器不支持 Web Bluetooth API，请使用桌面端 Chrome / Edge 或 Android Chrome，并通过 localhost / HTTPS 访问。'
+        '当前浏览器不支持 Web Bluetooth API，请使用桌面端 Chrome / Edge、Android Chrome，或 iOS Bluefy 并通过 localhost / HTTPS 访问。'
       );
     }
-    await this.disconnect();
 
-    const serviceUuid = options?.serviceUuid ?? BLE_MODBUS_DEFAULTS.serviceUuid;
-    const writeCharUuid = options?.writeCharUuid ?? BLE_MODBUS_DEFAULTS.writeCharUuid;
-    const writeNoRespCharUuid = options?.writeNoRespCharUuid ?? BLE_MODBUS_DEFAULTS.writeNoRespCharUuid;
-    const notifyCharUuid = options?.notifyCharUuid ?? BLE_MODBUS_DEFAULTS.notifyCharUuid;
+    const serviceUuid = toCanonicalBleUuid(options?.serviceUuid ?? BLE_MODBUS_DEFAULTS.serviceUuid);
+    const writeCharUuid = toCanonicalBleUuid(options?.writeCharUuid ?? BLE_MODBUS_DEFAULTS.writeCharUuid);
+    const writeNoRespCharUuid = toCanonicalBleUuid(
+      options?.writeNoRespCharUuid ?? BLE_MODBUS_DEFAULTS.writeNoRespCharUuid
+    );
+    const notifyCharUuid = toCanonicalBleUuid(options?.notifyCharUuid ?? BLE_MODBUS_DEFAULTS.notifyCharUuid);
     const chunkSize = Math.max(1, Math.min(244, options?.chunkSize ?? BLE_MODBUS_DEFAULTS.chunkSize));
 
-    const device = await navigator.bluetooth!.requestDevice({
-      filters: [{ services: [serviceUuid] }, { namePrefix: 'AEV' }],
-      optionalServices: [serviceUuid],
-    });
+    const bt = navigator.bluetooth!;
+    const bluefy = isBluefyOrIosWebBle();
+
+    // 切勿在 requestDevice 前无条件 await disconnect()，否则 iOS Bluefy 可能丢失用户点击手势上下文。
+    let device: WebBluetoothDevice;
+    try {
+      if (bluefy) {
+        try {
+          device = await bt.requestDevice({
+            acceptAllDevices: true,
+            optionalServices: [serviceUuid],
+          });
+        } catch (firstErr) {
+          if (isUserCancelledBleError(firstErr)) throw firstErr;
+          try {
+            device = await bt.requestDevice({
+              filters: [{ services: [serviceUuid] }],
+              optionalServices: [serviceUuid],
+            });
+          } catch (secondErr) {
+            if (isUserCancelledBleError(secondErr)) throw secondErr;
+            device = await bt.requestDevice({
+              acceptAllDevices: true,
+            });
+          }
+        }
+      } else {
+        try {
+          device = await bt.requestDevice({
+            filters: [{ services: [serviceUuid] }, { namePrefix: 'AEV' }],
+            optionalServices: [serviceUuid],
+          });
+        } catch (firstErr) {
+          if (isUserCancelledBleError(firstErr)) throw firstErr;
+          device = await bt.requestDevice({
+            acceptAllDevices: true,
+            optionalServices: [serviceUuid],
+          });
+        }
+      }
+    } catch (err) {
+      throw new Error(formatBleErrorMessage(err));
+    }
+
+    if (this.state.connected || this.port || this.bleDevice) {
+      await this.disconnect();
+    }
+
     if (!device.gatt) {
       throw new Error('所选蓝牙设备不支持 GATT 服务');
     }
 
-    const server = await device.gatt.connect();
+    const getPrimaryServiceCompat = async (
+      server: NonNullable<WebBluetoothDevice['gatt']>,
+      canonical: string
+    ) => {
+      try {
+        return await server.getPrimaryService(canonical);
+      } catch {
+        const shortHex = toShortBleUuid(canonical);
+        if (shortHex) {
+          try {
+            return await server.getPrimaryService(parseInt(shortHex, 16));
+          } catch {
+            return await server.getPrimaryService(shortHex);
+          }
+        }
+        throw new Error(`未在设备中找到蓝牙服务 ${canonical}`);
+      }
+    };
+
+    const getCharacteristicCompat = async (
+      service: Awaited<ReturnType<NonNullable<WebBluetoothDevice['gatt']>['getPrimaryService']>>,
+      canonical: string
+    ) => {
+      try {
+        return await service.getCharacteristic(canonical);
+      } catch {
+        const shortHex = toShortBleUuid(canonical);
+        if (shortHex) {
+          try {
+            return await service.getCharacteristic(parseInt(shortHex, 16));
+          } catch {
+            return await service.getCharacteristic(shortHex);
+          }
+        }
+        throw new Error(`未在服务中找到蓝牙特征 ${canonical}`);
+      }
+    };
+
+    let server: Awaited<ReturnType<NonNullable<WebBluetoothDevice['gatt']>['connect']>>;
+    try {
+      server = await device.gatt.connect();
+    } catch (err) {
+      throw new Error(`蓝牙 GATT 连接失败: ${formatBleErrorMessage(err)}`);
+    }
+
     let writeChar: WebBluetoothRemoteGATTCharacteristic | null = null;
     let writeWithResponse = true;
     let notifyChar: WebBluetoothRemoteGATTCharacteristic | null = null;
 
     try {
-      const service = await server.getPrimaryService(serviceUuid);
+      const service = await getPrimaryServiceCompat(server, serviceUuid);
       try {
-        writeChar = await service.getCharacteristic(writeCharUuid);
+        writeChar = await getCharacteristicCompat(service, writeCharUuid);
         writeWithResponse = true;
       } catch {
-        writeChar = await service.getCharacteristic(writeNoRespCharUuid);
+        writeChar = await getCharacteristicCompat(service, writeNoRespCharUuid);
         writeWithResponse = false;
       }
-      notifyChar = await service.getCharacteristic(notifyCharUuid);
+      notifyChar = await getCharacteristicCompat(service, notifyCharUuid);
 
       const onNotify = (ev: Event) => {
         const target = ev.target as WebBluetoothRemoteGATTCharacteristic | null;
-        const dv = target?.value;
-        if (!dv || dv.byteLength === 0) return;
-        const chunk = new Uint8Array(dv.buffer.slice(dv.byteOffset, dv.byteOffset + dv.byteLength));
+        const chunk = extractBleNotifyBytes(target?.value);
+        if (!chunk) return;
         if (this.rawRxHandler) {
           this.rawRxHandler(chunk);
         } else {
@@ -192,6 +349,7 @@ export class SerialModbusManager {
       this.splitter.setFrameGapMs(bleFrameGapMs);
 
       const devName = device.name?.trim() || 'ESP-AT';
+      const shortSvc = toShortBleUuid(serviceUuid);
       this.state = {
         ...this.state,
         connected: true,
@@ -202,15 +360,13 @@ export class SerialModbusManager {
       };
       this.emitState();
       this.emitSystemLog(
-        `已连接蓝牙 (${devName}, Service 0x${
-          typeof serviceUuid === 'number' ? serviceUuid.toString(16).toUpperCase() : serviceUuid
-        }, 分片 ${chunkSize}B, 超时 ${bleTimeoutMs}ms)`
+        `已连接蓝牙 (${devName}, Service ${shortSvc ? `0x${shortSvc.toUpperCase()}` : serviceUuid}, 分片 ${chunkSize}B, 超时 ${bleTimeoutMs}ms)`
       );
     } catch (err) {
       if (device.gatt.connected) {
         device.gatt.disconnect();
       }
-      throw err;
+      throw new Error(formatBleErrorMessage(err));
     }
   }
 

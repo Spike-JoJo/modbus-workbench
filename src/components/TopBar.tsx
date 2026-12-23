@@ -1,4 +1,5 @@
 import { Activity, Bluetooth, Cpu, Lock, Plug, PlugZap, Settings2, Terminal, Unlock, Upload } from 'lucide-react';
+import { SerialModbusManager } from '../core/serialManager';
 import type { SerialConnectionState } from '../types/serial';
 
 export type ActiveTab = 'workbench' | 'ymodem' | 'config' | 'logs';
@@ -52,6 +53,8 @@ export function TopBar({
   ymodemActive = false,
   ymodemPercent = 0,
 }: TopBarProps) {
+  const webSerialSupported = SerialModbusManager.isWebSerialSupported();
+  const showSerialParams = webSerialSupported && serialState.mode !== 'webble';
   const dotClass = !serialState.connected
     ? 'brand-dot'
     : serialState.mode === 'mock'
@@ -149,33 +152,37 @@ export function TopBar({
           />
         </label>
 
-        <select
-          className="select select-sm mono"
-          disabled={serialState.connected}
-          value={serialState.baudRate}
-          onChange={(e) => onSerialParamChange({ baudRate: Number(e.target.value) })}
-          title="波特率"
-        >
-          {BAUD_RATES.map((b) => (
-            <option key={b} value={b}>
-              {b} bps
-            </option>
-          ))}
-        </select>
+        {showSerialParams && (
+          <>
+            <select
+              className="select select-sm mono topbar-serial-param"
+              disabled={serialState.connected}
+              value={serialState.baudRate}
+              onChange={(e) => onSerialParamChange({ baudRate: Number(e.target.value) })}
+              title="波特率"
+            >
+              {BAUD_RATES.map((b) => (
+                <option key={b} value={b}>
+                  {b} bps
+                </option>
+              ))}
+            </select>
 
-        <select
-          className="select select-sm mono"
-          disabled={serialState.connected}
-          value={serialState.parity}
-          onChange={(e) =>
-            onSerialParamChange({ parity: e.target.value as SerialConnectionState['parity'] })
-          }
-          title="校验位"
-        >
-          <option value="none">8N1</option>
-          <option value="even">8E1</option>
-          <option value="odd">8O1</option>
-        </select>
+            <select
+              className="select select-sm mono topbar-serial-param"
+              disabled={serialState.connected}
+              value={serialState.parity}
+              onChange={(e) =>
+                onSerialParamChange({ parity: e.target.value as SerialConnectionState['parity'] })
+              }
+              title="校验位"
+            >
+              <option value="none">8N1</option>
+              <option value="even">8E1</option>
+              <option value="odd">8O1</option>
+            </select>
+          </>
+        )}
 
         <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: 'var(--text-muted)' }}>
           超时
@@ -193,11 +200,13 @@ export function TopBar({
         </label>
 
         {!serialState.connected ? (
-          <>
-            <button className="btn btn-primary" onClick={onConnectSerial}>
-              <Plug size={14} />
-              连接串口
-            </button>
+          <div className="topbar-connect-actions">
+            {webSerialSupported && (
+              <button className="btn btn-primary" onClick={onConnectSerial}>
+                <Plug size={14} />
+                连接串口
+              </button>
+            )}
             <button
               className="btn btn-primary"
               onClick={onConnectBluetooth}
@@ -210,16 +219,16 @@ export function TopBar({
               <PlugZap size={14} />
               模拟设备
             </button>
-          </>
+          </div>
         ) : (
-          <>
-            <span className="badge badge-rw" title={serialState.portLabel}>
+          <div className="topbar-connect-actions">
+            <span className="badge badge-rw topbar-port-badge" title={serialState.portLabel}>
               {serialState.portLabel}
             </span>
             <button className="btn btn-danger" onClick={onDisconnect}>
               断开
             </button>
-          </>
+          </div>
         )}
       </div>
     </header>

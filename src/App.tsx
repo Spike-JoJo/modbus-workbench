@@ -224,7 +224,8 @@ export function App() {
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 3200);
+    const durationMs = toast.length > 30 ? 6000 : 3200;
+    const t = setTimeout(() => setToast(null), durationMs);
     return () => clearTimeout(t);
   }, [toast]);
 
@@ -1391,7 +1392,16 @@ export function App() {
         </div>
       )}
 
-      {toast && <div className="status-toast">{toast}</div>}
+      {toast && (
+        <div
+          className="status-toast"
+          role="status"
+          onClick={() => setToast(null)}
+          title="点击关闭提示"
+        >
+          {toast}
+        </div>
+      )}
     </div>
   );
 }

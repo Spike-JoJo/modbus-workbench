@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BLE_MODBUS_DEFAULTS, SerialModbusManager } from './serialManager';
+import {
+  BLE_MODBUS_DEFAULTS,
+  formatBleErrorMessage,
+  SerialModbusManager,
+  toCanonicalBleUuid,
+} from './serialManager';
 import { appendCrc16 } from './modbusRtu';
 import type {
   WebBluetoothDevice,
@@ -53,8 +58,8 @@ class MockBleDevice extends EventTarget implements WebBluetoothDevice {
   readonly id = 'mock-esp-ble-1';
   readonly name = 'AEV_000123';
   connected = false;
-  readonly writeChar = new MockBleCharacteristic('0000c302-0000-1000-8000-00805f9b34fb');
-  readonly notifyChar = new MockBleCharacteristic('0000c305-0000-1000-8000-00805f9b34fb');
+  readonly writeChar = new MockBleCharacteristic(BLE_MODBUS_DEFAULTS.writeCharUuid);
+  readonly notifyChar = new MockBleCharacteristic(BLE_MODBUS_DEFAULTS.notifyCharUuid);
 
   readonly gatt: WebBluetoothRemoteGATTServer = {
     get connected(): boolean {
@@ -72,7 +77,7 @@ class MockBleDevice extends EventTarget implements WebBluetoothDevice {
         throw new Error(`Unexpected service ${String(svc)}`);
       }
       return {
-        uuid: '0000a002-0000-1000-8000-00805f9b34fb',
+        uuid: BLE_MODBUS_DEFAULTS.serviceUuid,
         getCharacteristic: async (ch) => {
           if (ch === BLE_MODBUS_DEFAULTS.writeCharUuid) return selfDevice.writeChar;
           if (ch === BLE_MODBUS_DEFAULTS.notifyCharUuid) return selfDevice.notifyChar;
@@ -107,21 +112,84 @@ describe('SerialModbusManager Web Bluetooth mode', () => {
     });
   });
 
-  function installMockBluetooth(device: MockBleDevice) {
-    const requestDevice = vi.fn(async (_opts: WebBluetoothRequestDeviceOptions) => device);
+  function installMockBluetooth(
+    requestDevice: (opts: WebBluetoothRequestDeviceOptions) => Promise<WebBluetoothDevice>,
+    userAgent = 'Mozilla/5.0 Chrome/131.0'
+  ) {
+    const spy = vi.fn(requestDevice);
     Object.defineProperty(globalThis, 'navigator', {
       value: {
         ...originalNavigator,
-        bluetooth: { requestDevice },
+        userAgent,
+        bluetooth: { requestDevice: spy },
       },
       configurable: true,
     });
-    return requestDevice;
+    return spy;
   }
+
+  it('canonicalizes 16-bit numeric/hex UUIDs to 128-bit lowercase strings and translates Bluefy error 2', () => {
+    expect(toCanonicalBleUuid(0xa002)).toBe('0000a002-0000-1000-8000-00805f9b34fb');
+    expect(toCanonicalBleUuid('0xC305')).toBe('0000c305-0000-1000-8000-00805f9b34fb');
+    expect(toCanonicalBleUuid('a002')).toBe('0000a002-0000-1000-8000-00805f9b34fb');
+    expect(formatBleErrorMessage(2)).toContain('错误码 2');
+    expect(formatBleErrorMessage('2')).toContain('Bluefy');
+  });
+
+  it('uses acceptAllDevices + canonical 128-bit optionalServices on iOS Bluefy', async () => {
+    const device = new MockBleDevice();
+    const requestDevice = installMockBluetooth(
+      async () => device,
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 Bluefy'
+    );
+
+    const manager = new SerialModbusManager({
+      onStateChange: () => {},
+      onLog: () => {},
+      onPacket: () => {},
+    });
+
+    await manager.connectWebBluetooth();
+    expect(requestDevice).toHaveBeenCalledTimes(1);
+    expect(requestDevice).toHaveBeenCalledWith({
+      acceptAllDevices: true,
+      optionalServices: ['0000a002-0000-1000-8000-00805f9b34fb'],
+    });
+    expect(manager.getState().connected).toBe(true);
+    await manager.disconnect();
+  });
+
+  it('falls back to acceptAllDevices if desktop filter request rejects with numeric error 2', async () => {
+    const device = new MockBleDevice();
+    let call = 0;
+    const requestDevice = installMockBluetooth(async () => {
+      call++;
+      if (call === 1) throw 2;
+      return device;
+    });
+
+    const manager = new SerialModbusManager({
+      onStateChange: () => {},
+      onLog: () => {},
+      onPacket: () => {},
+    });
+
+    await manager.connectWebBluetooth();
+    expect(requestDevice).toHaveBeenCalledTimes(2);
+    expect(requestDevice).toHaveBeenNthCalledWith(1, {
+      filters: [{ services: ['0000a002-0000-1000-8000-00805f9b34fb'] }, { namePrefix: 'AEV' }],
+      optionalServices: ['0000a002-0000-1000-8000-00805f9b34fb'],
+    });
+    expect(requestDevice).toHaveBeenNthCalledWith(2, {
+      acceptAllDevices: true,
+      optionalServices: ['0000a002-0000-1000-8000-00805f9b34fb'],
+    });
+    await manager.disconnect();
+  });
 
   it('connects over BLE, chunks long FC10 writes to 20 bytes, reassembles multi-chunk Notify responses, and restores timing on disconnect', async () => {
     const device = new MockBleDevice();
-    const requestDevice = installMockBluetooth(device);
+    const requestDevice = installMockBluetooth(async () => device);
 
     const manager = new SerialModbusManager({
       onStateChange: () => {},
@@ -133,8 +201,8 @@ describe('SerialModbusManager Web Bluetooth mode', () => {
     await manager.connectWebBluetooth();
 
     expect(requestDevice).toHaveBeenCalledWith({
-      filters: [{ services: [0xa002] }, { namePrefix: 'AEV' }],
-      optionalServices: [0xa002],
+      filters: [{ services: ['0000a002-0000-1000-8000-00805f9b34fb'] }, { namePrefix: 'AEV' }],
+      optionalServices: ['0000a002-0000-1000-8000-00805f9b34fb'],
     });
     expect(device.notifyChar.notificationsStarted).toBe(true);
     expect(manager.getState().connected).toBe(true);
@@ -184,7 +252,7 @@ describe('SerialModbusManager Web Bluetooth mode', () => {
 
   it('auto-cleans up on peer gattserverdisconnected event', async () => {
     const device = new MockBleDevice();
-    installMockBluetooth(device);
+    installMockBluetooth(async () => device);
 
     const manager = new SerialModbusManager({
       onStateChange: () => {},
