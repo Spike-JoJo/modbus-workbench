@@ -1574,7 +1574,7 @@
         "5": "5 - 删除计量记录"
       },
       "modeTag": "calibration",
-      "description": "必须单独写入 0x0302，不能与 0x0303–0x0305 合并写入；需 accu_mode=0"
+      "description": "必须单独写入 0x0302，不能与 0x0303–0x0305 合并写入；需 accu_mode=0；执行增益/相位校准前请先确认或写入 0x0303–0x0305"
     },
     {
       "id": "rn_ref_vol",
@@ -1606,7 +1606,7 @@
       "scale": 0.01,
       "unit": "A",
       "modeTag": "calibration",
-      "description": "0.01A 单位，初始 500 (5.00A)"
+      "description": "0.01A 单位，初始 1000 (10.00A)"
     },
     {
       "id": "rn_ref_pf",

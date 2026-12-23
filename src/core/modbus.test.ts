@@ -79,6 +79,8 @@ describe('aevac-rtx5 default config', () => {
     expect(calRegs.length).toBeGreaterThan(0);
     expect(byId.get('rn_state')?.address).toBe(0x0300);
     expect(byId.get('rn_cmd')?.address).toBe(0x0302);
+    expect(byId.get('rn_ref_cur')?.address).toBe(0x0304);
+    expect(byId.get('rn_ref_cur')?.description).toContain('1000 (10.00A)');
     expect(byId.get('rn_igain')?.address).toBe(0x031e);
     for (const r of calRegs) {
       expect(r.address).toBeGreaterThanOrEqual(0x0300);
@@ -133,6 +135,8 @@ describe('aevac-rtx5 default config', () => {
         r.address -= 0x0100;
       }
     }
+    const refCur = legacy.registers.find((r) => r.id === 'rn_ref_cur')!;
+    refCur.description = '0.01A 单位，初始 500 (5.00A)';
     const calGroup = legacy.groups.find((g) => g.id === 'rn8209_cal')!;
     calGroup.description = '0x0200–0x021F 电表校表区';
 
@@ -142,7 +146,14 @@ describe('aevac-rtx5 default config', () => {
     expect(migrated.registers.find((r) => r.id === 'p267_qrcode')?.segments?.length).toBe(2);
     expect(migrated.registers.find((r) => r.id === 'rn_state')?.address).toBe(0x0300);
     expect(migrated.registers.find((r) => r.id === 'rn_cmd')?.address).toBe(0x0302);
+    expect(migrated.registers.find((r) => r.id === 'rn_ref_cur')?.description).toContain('1000 (10.00A)');
     expect(migrated.groups.find((g) => g.id === 'rn8209_cal')?.description).toContain('0x0300');
+
+    // 已在 0x0300 地址段的旧缓存也应同步更新 10A 默认电流描述
+    const cachedAt0300 = structuredClone(defaultJson) as ProtocolConfig;
+    cachedAt0300.registers.find((r) => r.id === 'rn_ref_cur')!.description = '0.01A 单位，初始 500 (5.00A)';
+    const patched0300 = mergeDefaultQuickMeta(cachedAt0300);
+    expect(patched0300.registers.find((r) => r.id === 'rn_ref_cur')?.description).toContain('1000 (10.00A)');
   });
 
   it('defines 0x0056-0x005A temperature registers as signed 0.1℃ int16', () => {

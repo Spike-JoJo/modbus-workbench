@@ -66,6 +66,17 @@ export function mergeDefaultQuickMeta(config: ProtocolConfig): ProtocolConfig {
       };
     }
 
+    if (
+      (r.id === 'rn_ref_cur' && r.description?.includes('500 (5.00A)')) ||
+      (r.id === 'rn_cmd' && r.description === '必须单独写入 0x0302，不能与 0x0303–0x0305 合并写入；需 accu_mode=0')
+    ) {
+      regPatched = true;
+      return {
+        ...r,
+        description: defReg.description,
+      };
+    }
+
     return r;
   });
   if (regPatched) {

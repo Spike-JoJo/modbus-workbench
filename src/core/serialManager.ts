@@ -685,13 +685,13 @@ export class SerialModbusManager {
     this.mockRegs.set(0x0300, 0); // IDLE
     this.mockRegs.set(0x0301, 0); // ERR_NONE
     this.mockRegs.set(0x0303, 2200);
-    this.mockRegs.set(0x0304, 500);
+    this.mockRegs.set(0x0304, 1000);
     this.mockRegs.set(0x0305, 50000);
     this.mockRegs.set(0x0306, 16510);
     this.mockRegs.set(0x0307, 1000);
     this.mockRegs.set(0x030a, 2204);
-    this.mockRegs.set(0x030b, 501);
-    putU32(0x030c, 1104);
+    this.mockRegs.set(0x030b, 1001);
+    putU32(0x030c, 2206);
     this.mockRegs.set(0x030e, 120);
     this.mockRegs.set(0x031a, 1);
     this.mockRegs.set(0x031b, 1);
