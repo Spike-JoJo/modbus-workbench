@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckSquare,
   DownloadCloud,
@@ -7,6 +7,7 @@ import {
   RefreshCw,
   Square,
   Star,
+  Table2,
   UploadCloud,
   Zap,
 } from 'lucide-react';
@@ -82,8 +83,32 @@ export function WorkbenchView({
     allQuickSections.length > 0 ? QUICK_GROUP_ID : 'ALL'
   );
   const [quickViewMode, setQuickViewMode] = useState<'cards' | 'table'>('cards');
+  const [listViewMode, setListViewMode] = useState<'table' | 'cards'>(() => {
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+      return window.matchMedia('(max-width: 768px)').matches ? 'cards' : 'table';
+    }
+    return 'table';
+  });
+  const listViewManualRef = useRef(false);
   const [accessFilter, setAccessFilter] = useState<'all' | AccessMode>('all');
   const [search, setSearch] = useState('');
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 768px)');
+    const onChange = (e: MediaQueryListEvent) => {
+      if (!listViewManualRef.current) {
+        setListViewMode(e.matches ? 'cards' : 'table');
+      }
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const handleListViewModeChange = (mode: 'table' | 'cards') => {
+    listViewManualRef.current = true;
+    setListViewMode(mode);
+  };
 
   const activeQuickSections = useMemo(
     () => allQuickSections.filter((sec) => !sec.modes || sec.modes.includes(modeFilter)),
@@ -199,6 +224,141 @@ export function WorkbenchView({
     selectedVisibleRegs.length > 0
       ? selectedVisibleRegs.filter((r) => r.access !== 'wo')
       : visibleRegisters.filter((r) => r.access !== 'wo');
+
+  const renderReadValue = (rt: RegisterRuntimeValue | undefined, fb: RegisterFeedback | undefined) => {
+    if (rt?.error) {
+      return <div className="val-err">{rt.error}</div>;
+    }
+    if (rt) {
+      return (
+        <>
+          <div className={`val-display ${fb?.changed ? 'val-changed' : ''}`}>
+            {rt.displayValue}
+            {fb?.status === 'pending' && <span className="fb-pill fb-pill-pending">读写中</span>}
+            {fb?.status === 'read_ok' &&
+              (fb.changed ? (
+                <span className="fb-pill fb-pill-changed">✓ 已更新</span>
+              ) : (
+                <span className="fb-pill fb-pill-read">✓ 已读</span>
+              ))}
+            {fb?.status === 'write_ok' && <span className="fb-pill fb-pill-write">✓ 已写</span>}
+          </div>
+          <div className="val-hex">{rt.rawHex}</div>
+        </>
+      );
+    }
+    return (
+      <span style={{ color: 'var(--text-dim)' }}>
+        —
+        {fb?.status === 'pending' && <span className="fb-pill fb-pill-pending">读写中</span>}
+        {fb?.status === 'write_ok' && <span className="fb-pill fb-pill-write">✓ 已写</span>}
+      </span>
+    );
+  };
+
+  const renderWriteControl = (reg: RegisterDef, draft: string, fullWidth: boolean) => {
+    const canWrite = reg.access !== 'ro';
+    if (!canWrite) {
+      return <span style={{ color: 'var(--text-dim)', fontSize: 11.5 }}>只读</span>;
+    }
+    if (reg.dataType === 'trigger') {
+      return (
+        <button
+          className={`btn btn-xs ${reg.dangerous ? 'btn-danger' : 'btn-warning'}`}
+          disabled={!connected || busy}
+          onClick={() => {
+            if (
+              reg.dangerous &&
+              !window.confirm(
+                `确认执行高风险指令“${reg.name}” (写入 0x${(reg.triggerValue ?? 0xff00)
+                  .toString(16)
+                  .toUpperCase()})？`
+              )
+            ) {
+              return;
+            }
+            void onWriteSingle(reg, String(reg.triggerValue ?? 0xff00));
+          }}
+        >
+          <Zap size={12} />
+          触发 (0x{(reg.triggerValue ?? 0xff00).toString(16).toUpperCase()})
+        </button>
+      );
+    }
+    if (reg.enumMap && Object.keys(reg.enumMap).length > 0) {
+      return (
+        <select
+          className={fullWidth ? 'select select-sm reg-card-input' : 'select select-sm'}
+          style={fullWidth ? undefined : { width: '100%', maxWidth: 210 }}
+          value={draft}
+          onChange={(e) => onDraftChange(reg.id, e.target.value)}
+        >
+          <option value="">-- 选择枚举值 --</option>
+          {Object.entries(reg.enumMap).map(([k, label]) => (
+            <option key={k} value={k}>
+              {k}: {label}
+            </option>
+          ))}
+        </select>
+      );
+    }
+    return (
+      <input
+        className={fullWidth ? 'input input-sm mono reg-card-input' : 'input input-sm mono'}
+        style={fullWidth ? undefined : { width: '100%', maxWidth: 210 }}
+        placeholder={
+          reg.dataType === 'ipv4'
+            ? '192.168.1.100'
+            : reg.dataType === 'mac'
+              ? '02:11:22:33:44:55'
+              : reg.dataType === 'datetime_packed'
+                ? '2026-12-03 15:30:00'
+                : reg.dataType === 'string'
+                  ? '输入 string（留空可清空）'
+                  : `输入 ${reg.dataType}`
+        }
+        value={draft}
+        onChange={(e) => onDraftChange(reg.id, e.target.value)}
+      />
+    );
+  };
+
+  const renderActionButtons = (reg: RegisterDef, draft: string, isDirty: boolean) => {
+    const canRead = reg.access !== 'wo';
+    const canWrite = reg.access !== 'ro';
+    const allowEmptyWrite = reg.dataType === 'string';
+    return (
+      <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+        {canRead && (
+          <button
+            className="btn btn-xs"
+            disabled={!connected || busy}
+            onClick={() => void onReadSingle(reg)}
+            title="读取该寄存器"
+          >
+            <RefreshCw size={12} />
+            读
+          </button>
+        )}
+        {canWrite && reg.dataType !== 'trigger' && (
+          <button
+            className={`btn btn-xs ${isDirty ? 'btn-warning' : 'btn-primary'}`}
+            disabled={!connected || busy || (!allowEmptyWrite && draft.trim() === '')}
+            onClick={() => {
+              if (reg.dangerous && !window.confirm(`确认向“${reg.name}”写入值 "${draft}"？`)) {
+                return;
+              }
+              void onWriteSingle(reg, draft);
+            }}
+            title={allowEmptyWrite && draft === '' ? `写入空值以清空 ${reg.name}` : '写入该寄存器'}
+          >
+            <CheckSquare size={12} />
+            写
+          </button>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className="main-content">
@@ -351,20 +511,37 @@ export function WorkbenchView({
         ) : (
           <>
         <div className="toolbar">
-          <div className="toolbar-group">
+          <div className="toolbar-group toolbar-filter-group">
             {isQuickSelected && (
               <button
                 className="btn btn-primary btn-xs"
                 onClick={() => setQuickViewMode('cards')}
-                title="切回常用配置 2×2 卡片视图"
+                title="切回常用配置分组卡片视图"
               >
-                <LayoutGrid size={13} />
-                切回卡片视图
+                <Star size={13} />
+                常用卡片
               </button>
             )}
+            <div className="quick-view-switch" role="group" aria-label="寄存器列表视图模式">
+              <button
+                className={`quick-switch-btn ${listViewMode === 'cards' ? 'active' : ''}`}
+                onClick={() => handleListViewModeChange('cards')}
+                title="卡片视图（适合手机与窄屏，桌面端多列自适应，无需横向滚动）"
+              >
+                <LayoutGrid size={13} />
+                卡片
+              </button>
+              <button
+                className={`quick-switch-btn ${listViewMode === 'table' ? 'active' : ''}`}
+                onClick={() => handleListViewModeChange('table')}
+                title="表格视图（完整 9 列参数对照）"
+              >
+                <Table2 size={13} />
+                表格
+              </button>
+            </div>
             <input
-              className="input input-sm"
-              style={{ width: 200 }}
+              className="input input-sm toolbar-search-input"
               placeholder="搜索名称 / 编号 / 地址 (如 0x0300)..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
@@ -379,6 +556,26 @@ export function WorkbenchView({
               <option value="ro">只读 (RO)</option>
               <option value="wo">只写 (WO)</option>
             </select>
+            {listViewMode === 'cards' && visibleRegisters.length > 0 && (
+              <label
+                className="reg-select-all-pill"
+                title="全选/取消全选当前列表（用于指定批量读取或轮询对象）"
+              >
+                <input
+                  type="checkbox"
+                  checked={allVisibleSelected}
+                  onChange={(e) =>
+                    onSelectMany(
+                      visibleRegisters.map((r) => r.id),
+                      e.target.checked
+                    )
+                  }
+                />
+                <span>
+                  全选 ({selectedVisibleRegs.length}/{visibleRegisters.length})
+                </span>
+              </label>
+            )}
           </div>
 
           <div className="toolbar-group">
@@ -428,6 +625,105 @@ export function WorkbenchView({
           </div>
         </div>
 
+        {listViewMode === 'cards' ? (
+          <div className="reg-card-scroll">
+            {visibleRegisters.length === 0 ? (
+              <div className="reg-card-empty">当前筛选条件下无匹配寄存器。</div>
+            ) : (
+              <div className="reg-card-grid">
+                {visibleRegisters.map((reg) => {
+                  const rt = values[reg.id];
+                  const fb = feedbacks[reg.id];
+                  const isDirty = dirtyIds.has(reg.id);
+                  const draft = draftInputs[reg.id] ?? rt?.editValue ?? '';
+                  const canRead = reg.access !== 'wo';
+                  const canWrite = reg.access !== 'ro';
+                  const readFc = reg.readFunc ?? 3;
+                  const writeFc = reg.writeFunc ?? (reg.length > 1 ? 16 : 6);
+
+                  const cardClasses = [
+                    'reg-card',
+                    isDirty ? 'dirty-row' : '',
+                    fb?.status === 'pending' ? 'row-pending' : '',
+                    fb?.status === 'read_ok' ? 'row-read-ok' : '',
+                    fb?.status === 'write_ok' ? 'row-write-ok' : '',
+                    fb?.status === 'error' ? 'row-error' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ');
+
+                  const addrText =
+                    reg.segments && reg.segments.length > 1
+                      ? `${getRegisterSegments(reg)
+                          .map((seg) => `${formatAddressHex(seg.address)}(${seg.length})`)
+                          .join(' + ')} · 共${reg.length}reg`
+                      : `${formatAddressHex(reg.address)} (Dec ${reg.address}) · ${reg.length}reg`;
+
+                  const fcText = [
+                    canRead ? `R:0x${readFc.toString(16).padStart(2, '0').toUpperCase()}` : '',
+                    canWrite ? `W:0x${writeFc.toString(16).padStart(2, '0').toUpperCase()}` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ');
+
+                  const typeText = `${reg.dataType}${reg.scale ? ` ×${reg.scale}` : ''}${
+                    reg.unit ? ` ${reg.unit}` : ''
+                  }`;
+
+                  return (
+                    <article key={reg.id} className={cardClasses}>
+                      <div className="reg-card-head">
+                        <label className="reg-card-title-wrap">
+                          <input
+                            type="checkbox"
+                            checked={selectedIds.has(reg.id)}
+                            onChange={() => onToggleSelect(reg.id)}
+                          />
+                          {reg.code && <span className="val-hex">{reg.code}</span>}
+                          <span className="reg-name">{reg.name}</span>
+                          {reg.modeTag && reg.modeTag !== 'common' && (
+                            <span className="badge badge-mode">{reg.modeTag}</span>
+                          )}
+                        </label>
+                        <span
+                          className={`badge ${
+                            reg.access === 'ro'
+                              ? 'badge-ro'
+                              : reg.access === 'wo'
+                                ? 'badge-wo'
+                                : 'badge-rw'
+                          }`}
+                        >
+                          {reg.access.toUpperCase()}
+                        </span>
+                      </div>
+
+                      <div className="reg-card-meta mono">
+                        <span className="reg-meta-chip">{addrText}</span>
+                        <span className="reg-meta-chip">{fcText}</span>
+                        <span className="reg-meta-chip">{typeText}</span>
+                      </div>
+
+                      {reg.description && <div className="reg-desc">{reg.description}</div>}
+
+                      {(canRead || rt || fb) && (
+                        <div className="reg-card-val-box">
+                          <span className="reg-card-val-label">当前值</span>
+                          <div className="reg-card-val-content">{renderReadValue(rt, fb)}</div>
+                        </div>
+                      )}
+
+                      <div className="reg-card-controls">
+                        <div className="reg-card-input-wrap">{renderWriteControl(reg, draft, true)}</div>
+                        {renderActionButtons(reg, draft, isDirty)}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : (
         <div className="table-scroll">
           <table className="reg-table">
             <thead>
@@ -461,7 +757,6 @@ export function WorkbenchView({
                 const fb = feedbacks[reg.id];
                 const isDirty = dirtyIds.has(reg.id);
                 const draft = draftInputs[reg.id] ?? rt?.editValue ?? '';
-                const allowEmptyWrite = reg.dataType === 'string';
                 const canRead = reg.access !== 'wo';
                 const canWrite = reg.access !== 'ro';
                 const readFc = reg.readFunc ?? 3;
@@ -543,132 +838,9 @@ export function WorkbenchView({
                         {reg.access.toUpperCase()}
                       </span>
                     </td>
-                    <td>
-                      {rt?.error ? (
-                        <div className="val-err">{rt.error}</div>
-                      ) : rt ? (
-                        <>
-                          <div className={`val-display ${fb?.changed ? 'val-changed' : ''}`}>
-                            {rt.displayValue}
-                            {fb?.status === 'pending' && (
-                              <span className="fb-pill fb-pill-pending">读写中</span>
-                            )}
-                            {fb?.status === 'read_ok' &&
-                              (fb.changed ? (
-                                <span className="fb-pill fb-pill-changed">✓ 已更新</span>
-                              ) : (
-                                <span className="fb-pill fb-pill-read">✓ 已读</span>
-                              ))}
-                            {fb?.status === 'write_ok' && (
-                              <span className="fb-pill fb-pill-write">✓ 已写</span>
-                            )}
-                          </div>
-                          <div className="val-hex">{rt.rawHex}</div>
-                        </>
-                      ) : (
-                        <span style={{ color: 'var(--text-dim)' }}>
-                          —
-                          {fb?.status === 'pending' && (
-                            <span className="fb-pill fb-pill-pending">读写中</span>
-                          )}
-                          {fb?.status === 'write_ok' && (
-                            <span className="fb-pill fb-pill-write">✓ 已写</span>
-                          )}
-                        </span>
-                      )}
-                    </td>
-                    <td>
-                      {!canWrite ? (
-                        <span style={{ color: 'var(--text-dim)', fontSize: 11.5 }}>只读</span>
-                      ) : reg.dataType === 'trigger' ? (
-                        <button
-                          className={`btn btn-xs ${reg.dangerous ? 'btn-danger' : 'btn-warning'}`}
-                          disabled={!connected || busy}
-                          onClick={() => {
-                            if (
-                              reg.dangerous &&
-                              !window.confirm(`确认执行高风险指令“${reg.name}” (写入 0x${(reg.triggerValue ?? 0xff00).toString(16).toUpperCase()})？`)
-                            ) {
-                              return;
-                            }
-                            void onWriteSingle(reg, String(reg.triggerValue ?? 0xff00));
-                          }}
-                        >
-                          <Zap size={12} />
-                          触发 (0x{(reg.triggerValue ?? 0xff00).toString(16).toUpperCase()})
-                        </button>
-                      ) : reg.enumMap && Object.keys(reg.enumMap).length > 0 ? (
-                        <select
-                          className="select select-sm"
-                          style={{ width: '100%', maxWidth: 210 }}
-                          value={draft}
-                          onChange={(e) => onDraftChange(reg.id, e.target.value)}
-                        >
-                          <option value="">-- 选择枚举值 --</option>
-                          {Object.entries(reg.enumMap).map(([k, label]) => (
-                            <option key={k} value={k}>
-                              {k}: {label}
-                            </option>
-                          ))}
-                        </select>
-                      ) : (
-                        <input
-                          className="input input-sm mono"
-                          style={{ width: '100%', maxWidth: 210 }}
-                          placeholder={
-                            reg.dataType === 'ipv4'
-                              ? '192.168.1.100'
-                              : reg.dataType === 'mac'
-                                ? '02:11:22:33:44:55'
-                                : reg.dataType === 'datetime_packed'
-                                  ? '2026-12-03 15:30:00'
-                                  : reg.dataType === 'string'
-                                    ? '输入 string（留空可清空）'
-                                    : `输入 ${reg.dataType}`
-                          }
-                          value={draft}
-                          onChange={(e) => onDraftChange(reg.id, e.target.value)}
-                        />
-                      )}
-                    </td>
-                    <td>
-                      <div style={{ display: 'flex', gap: 4 }}>
-                        {canRead && (
-                          <button
-                            className="btn btn-xs"
-                            disabled={!connected || busy}
-                            onClick={() => void onReadSingle(reg)}
-                            title="读取该寄存器"
-                          >
-                            <RefreshCw size={12} />
-                            读
-                          </button>
-                        )}
-                        {canWrite && reg.dataType !== 'trigger' && (
-                          <button
-                            className={`btn btn-xs ${isDirty ? 'btn-warning' : 'btn-primary'}`}
-                            disabled={!connected || busy || (!allowEmptyWrite && draft.trim() === '')}
-                            onClick={() => {
-                              if (
-                                reg.dangerous &&
-                                !window.confirm(`确认向“${reg.name}”写入值 "${draft}"？`)
-                              ) {
-                                return;
-                              }
-                              void onWriteSingle(reg, draft);
-                            }}
-                            title={
-                              allowEmptyWrite && draft === ''
-                                ? `写入空值以清空 ${reg.name}`
-                                : '写入该寄存器'
-                            }
-                          >
-                            <CheckSquare size={12} />
-                            写
-                          </button>
-                        )}
-                      </div>
-                    </td>
+                    <td>{renderReadValue(rt, fb)}</td>
+                    <td>{renderWriteControl(reg, draft, false)}</td>
+                    <td>{renderActionButtons(reg, draft, isDirty)}</td>
                   </tr>
                 );
               })}
@@ -682,6 +854,7 @@ export function WorkbenchView({
             </tbody>
           </table>
         </div>
+        )}
           </>
         )}
       </div>
