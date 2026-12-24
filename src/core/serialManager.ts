@@ -1049,6 +1049,14 @@ export class SerialModbusManager {
     this.mockRegs.set(0x031b, 1);
     putFloat(0x031c, 0.0001245);
     putFloat(0x031e, 0.0000432);
+
+    // 无感蓝牙充电区 (0x0320-0x0325)
+    this.mockRegs.set(0x0320, 0); // 出厂默认关闭
+    this.mockRegs.set(0x0321, 0); // 配对窗口关闭
+    this.mockRegs.set(0x0322, 0); // 清空触发
+    this.mockRegs.set(0x0323, 1); // 模拟当前已绑定 1 台
+    this.mockRegs.set(0x0324, 3); // 默认绑定上限 3 台
+    this.mockRegs.set(0x0325, 1); // 待机广播中
   }
 
   private handleMockTx(txBytes: Uint8Array): void {
@@ -1091,6 +1099,34 @@ export class SerialModbusManager {
           }
           this.mockRegs.set(0x0300, 3); // DONE
           this.mockRegs.set(0x0301, 0);
+        } else if (addr === 0x0320) {
+          if (val > 1) {
+            resp = appendCrc16(new Uint8Array([slave, func | 0x80, 0x03]));
+            this.splitter.push(resp);
+            return;
+          }
+          this.mockRegs.set(0x0320, val);
+        } else if (addr === 0x0321) {
+          const bondCnt = this.mockRegs.get(0x0323) ?? 0;
+          const maxBonds = this.mockRegs.get(0x0324) ?? 3;
+          if (val > 300 || (val > 0 && bondCnt >= maxBonds)) {
+            resp = appendCrc16(new Uint8Array([slave, func | 0x80, 0x03]));
+            this.splitter.push(resp);
+            return;
+          }
+          this.mockRegs.set(0x0321, val);
+          this.mockRegs.set(0x0325, val > 0 ? 2 : 1);
+        } else if (addr === 0x0322) {
+          if (val !== 0 && val !== 0xff00) {
+            resp = appendCrc16(new Uint8Array([slave, func | 0x80, 0x03]));
+            this.splitter.push(resp);
+            return;
+          }
+          if (val === 0xff00) {
+            this.mockRegs.set(0x0323, 0);
+            this.mockRegs.set(0x0321, 0);
+            this.mockRegs.set(0x0325, 1);
+          }
         } else {
           this.mockRegs.set(addr, val);
         }

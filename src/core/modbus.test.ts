@@ -156,6 +156,35 @@ describe('aevac-rtx5 default config', () => {
     expect(patched0300.registers.find((r) => r.id === 'rn_ref_cur')?.description).toContain('1000 (10.00A)');
   });
 
+  it('defines 0x0320-0x0325 BLE seamless registers and migrates legacy cached configs', () => {
+    const res = validateProtocolConfig(defaultJson);
+    expect(res.valid).toBe(true);
+    const cfg = res.config!;
+    const bleRegs = cfg.registers.filter((r) => r.group === 'ble_seamless');
+    expect(bleRegs.map((r) => [r.id, r.address])).toEqual([
+      ['ble_smls_enable', 0x0320],
+      ['ble_smls_pair_window', 0x0321],
+      ['ble_smls_clear_bonds', 0x0322],
+      ['ble_smls_bond_count', 0x0323],
+      ['ble_smls_max_bonds', 0x0324],
+      ['ble_smls_state', 0x0325],
+    ]);
+    expect(bleRegs.find((r) => r.id === 'ble_smls_clear_bonds')?.dangerous).toBe(true);
+    expect(bleRegs.find((r) => r.id === 'ble_smls_clear_bonds')?.isolatedWrite).toBe(true);
+
+    // 模拟未包含无感蓝牙分组/寄存器的旧缓存，应自动补齐分组、寄存器及常用卡片
+    const legacy = structuredClone(defaultJson) as ProtocolConfig;
+    legacy.groups = legacy.groups.filter((g) => g.id !== 'ble_seamless');
+    legacy.registers = legacy.registers.filter((r) => r.group !== 'ble_seamless');
+    legacy.quickSections = legacy.quickSections?.filter((s) => s.id !== 'ble_seamless_card');
+
+    const migrated = mergeDefaultQuickMeta(legacy);
+    expect(validateProtocolConfig(migrated).valid).toBe(true);
+    expect(migrated.groups.some((g) => g.id === 'ble_seamless')).toBe(true);
+    expect(migrated.registers.filter((r) => r.group === 'ble_seamless').length).toBe(6);
+    expect(migrated.quickSections?.some((s) => s.id === 'ble_seamless_card')).toBe(true);
+  });
+
   it('defines 0x0056-0x005A temperature registers as signed 0.1℃ int16', () => {
     const res = validateProtocolConfig(defaultJson);
     expect(res.valid).toBe(true);

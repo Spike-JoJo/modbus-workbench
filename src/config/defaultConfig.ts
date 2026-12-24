@@ -98,6 +98,20 @@ export function mergeDefaultQuickMeta(config: ProtocolConfig): ProtocolConfig {
     }
   }
 
+  // 4) 向旧缓存补齐新增的无感蓝牙分组与 0x0320–0x0325 寄存器定义
+  const defBleGroup = def.groups.find((g) => g.id === 'ble_seamless');
+  if (defBleGroup && !next.groups.some((g) => g.id === 'ble_seamless')) {
+    next = { ...next, groups: [...next.groups, structuredClone(defBleGroup)] };
+  }
+  const missingBleRegs = def.registers.filter((r) => r.group === 'ble_seamless' && !regIdSet.has(r.id));
+  if (missingBleRegs.length > 0) {
+    const cloned = missingBleRegs.map((r) => structuredClone(r));
+    next = { ...next, registers: [...next.registers, ...cloned] };
+    for (const r of cloned) {
+      regIdSet.add(r.id);
+    }
+  }
+
   const hasValidModeQuick =
     Boolean(config.quickSections?.some((sec) => sec.modes && sec.modes.length > 0)) &&
     !config.quickSections?.some((sec) => sec.modes?.includes('all' as never));
