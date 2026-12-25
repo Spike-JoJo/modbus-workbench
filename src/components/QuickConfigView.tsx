@@ -33,6 +33,8 @@ interface QuickConfigViewProps {
   quickActions: RegisterDef[];
   connected: boolean;
   busy: boolean;
+  writeDisabled?: boolean;
+  writeDisabledReason?: string;
   values: Record<string, RegisterRuntimeValue>;
   feedbacks: Record<string, RegisterFeedback>;
   draftInputs: Record<string, string>;
@@ -123,6 +125,8 @@ export function QuickConfigView({
   quickActions,
   connected,
   busy,
+  writeDisabled = false,
+  writeDisabledReason,
   values,
   feedbacks,
   draftInputs,
@@ -292,6 +296,20 @@ export function QuickConfigView({
             <div className={roBoxClass} title={rt?.displayValue}>
               {rt?.error ? '读取失败' : rt ? rt.displayValue : '—'}
             </div>
+          ) : reg.dataType === 'trigger' ? (
+            <button
+              className={`btn btn-xs ${reg.dangerous ? 'btn-danger' : 'btn-warning'}`}
+              disabled={!connected || busy || writeDisabled}
+              onClick={() => triggerQuickAction(reg)}
+              title={
+                writeDisabled
+                  ? writeDisabledReason ?? '请先完成设备认证'
+                  : reg.description ?? `触发 ${reg.name}`
+              }
+            >
+              <Zap size={12} />
+              触发执行 (0x{(reg.triggerValue ?? 0xff00).toString(16).toUpperCase()})
+            </button>
           ) : isEthDhcpReg ? (
             <div className="quick-segment">
               <button
@@ -353,15 +371,22 @@ export function QuickConfigView({
                 读
               </button>
             )}
-            {canWrite && (
+            {canWrite && reg.dataType !== 'trigger' && (
               <button
                 className={`btn btn-xs ${isDirty ? 'btn-warning' : 'btn-primary'}`}
-                disabled={!connected || busy || (!allowEmptyWrite && effectiveWriteValue.trim() === '')}
+                disabled={
+                  !connected ||
+                  busy ||
+                  writeDisabled ||
+                  (!allowEmptyWrite && effectiveWriteValue.trim() === '')
+                }
                 onClick={() => void onWriteSingle(reg, effectiveWriteValue)}
                 title={
-                  allowEmptyWrite && effectiveWriteValue === ''
-                    ? `写入空值以清空 ${reg.name}`
-                    : `写入 ${reg.name}`
+                  writeDisabled
+                    ? writeDisabledReason ?? '请先完成设备认证'
+                    : allowEmptyWrite && effectiveWriteValue === ''
+                      ? `写入空值以清空 ${reg.name}`
+                      : `写入 ${reg.name}`
                 }
               >
                 <CheckSquare size={12} />
@@ -454,9 +479,9 @@ export function QuickConfigView({
 
           <button
             className="btn btn-warning"
-            disabled={!connected || busy || dirtyQuickRegs.length === 0}
+            disabled={!connected || busy || writeDisabled || dirtyQuickRegs.length === 0}
             onClick={() => void onBatchWriteDirty(dirtyQuickRegs)}
-            title="批量写入已修改的常用配置"
+            title={writeDisabled ? writeDisabledReason ?? '请先完成设备认证' : '批量写入已修改的常用配置'}
           >
             <UploadCloud size={14} />
             批量写入修改 ({dirtyQuickRegs.length})
@@ -473,9 +498,9 @@ export function QuickConfigView({
                 className={`btn ${
                   act.dangerous ? 'btn-danger' : isSave ? 'btn-success' : 'btn-warning'
                 }`}
-                disabled={!connected || busy}
+                disabled={!connected || busy || writeDisabled}
                 onClick={() => triggerQuickAction(act)}
-                title={act.description ?? act.name}
+                title={writeDisabled ? writeDisabledReason ?? '请先完成设备认证' : act.description ?? act.name}
               >
                 {isSave ? <Save size={13} /> : isReset ? <RotateCcw size={13} /> : <Zap size={13} />}
                 {act.name} ({act.code})
@@ -529,9 +554,13 @@ export function QuickConfigView({
                     {secDirty.length > 0 && (
                       <button
                         className="btn btn-xs btn-warning"
-                        disabled={!connected || busy}
+                        disabled={!connected || busy || writeDisabled}
                         onClick={() => void onBatchWriteDirty(secDirty)}
-                        title={`写入「${sec.title}」已修改的 ${secDirty.length} 项`}
+                        title={
+                          writeDisabled
+                            ? writeDisabledReason ?? '请先完成设备认证'
+                            : `写入「${sec.title}」已修改的 ${secDirty.length} 项`
+                        }
                       >
                         <UploadCloud size={12} />
                         写本组 ({secDirty.length})

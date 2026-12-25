@@ -77,6 +77,15 @@ export function mergeDefaultQuickMeta(config: ProtocolConfig): ProtocolConfig {
       };
     }
 
+    if (r.transports === undefined && defReg.transports) {
+      regPatched = true;
+      return {
+        ...r,
+        transports: [...defReg.transports],
+        description: defReg.description ?? r.description,
+      };
+    }
+
     return r;
   });
   if (regPatched) {
@@ -98,10 +107,24 @@ export function mergeDefaultQuickMeta(config: ProtocolConfig): ProtocolConfig {
     }
   }
 
-  // 4) 向旧缓存补齐新增的无感蓝牙分组与 0x0320–0x0325 寄存器定义
+  // 4) 向旧缓存补齐新增的无感蓝牙分组、transports 标记、0x0320–0x0325 与 0x034F 寄存器定义
   const defBleGroup = def.groups.find((g) => g.id === 'ble_seamless');
-  if (defBleGroup && !next.groups.some((g) => g.id === 'ble_seamless')) {
-    next = { ...next, groups: [...next.groups, structuredClone(defBleGroup)] };
+  if (defBleGroup) {
+    if (!next.groups.some((g) => g.id === 'ble_seamless')) {
+      next = { ...next, groups: [...next.groups, structuredClone(defBleGroup)] };
+    } else {
+      let bleGroupPatched = false;
+      const patchedGroups = next.groups.map((g) => {
+        if (g.id === 'ble_seamless' && !g.transports && defBleGroup.transports) {
+          bleGroupPatched = true;
+          return { ...g, transports: [...defBleGroup.transports], description: defBleGroup.description };
+        }
+        return g;
+      });
+      if (bleGroupPatched) {
+        next = { ...next, groups: patchedGroups };
+      }
+    }
   }
   const missingBleRegs = def.registers.filter((r) => r.group === 'ble_seamless' && !regIdSet.has(r.id));
   if (missingBleRegs.length > 0) {
@@ -147,6 +170,20 @@ export function mergeDefaultQuickMeta(config: ProtocolConfig): ProtocolConfig {
           kpiRegisterIds: nextKpis,
           registerIds: nextRegs,
         };
+      }
+      // 兼容旧缓存：向已存在的内置 ble_seamless_card 补齐 transports 与 ble_auth_reset
+      if (sec.id === 'ble_seamless_card') {
+        const defBleCard = def.quickSections!.find((d) => d.id === 'ble_seamless_card');
+        const needTransports = !sec.transports && Boolean(defBleCard?.transports);
+        const needResetReg = regIdSet.has('ble_auth_reset') && !sec.registerIds.includes('ble_auth_reset');
+        if (needTransports || needResetReg) {
+          return {
+            ...sec,
+            subtitle: defBleCard?.subtitle ?? sec.subtitle,
+            transports: sec.transports ?? (defBleCard?.transports ? [...defBleCard.transports] : undefined),
+            registerIds: needResetReg ? [...sec.registerIds, 'ble_auth_reset'] : sec.registerIds,
+          };
+        }
       }
       return sec;
     });

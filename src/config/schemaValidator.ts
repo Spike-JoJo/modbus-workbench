@@ -6,6 +6,7 @@ import type {
   ProtocolConfig,
   QuickViewMode,
   RegisterDataType,
+  TransportKind,
 } from '../types/protocol';
 
 const VALID_ACCESS: AccessMode[] = ['ro', 'wo', 'rw'];
@@ -28,6 +29,20 @@ const VALID_DATA_TYPES: RegisterDataType[] = [
 const VALID_BYTE_ORDERS: ByteOrder[] = ['ABCD', 'CDAB', 'BADC', 'DCBA'];
 const VALID_MODE_TAGS: ModeTag[] = ['common', 'standard', 'accu', 'calibration'];
 const VALID_QUICK_MODES: QuickViewMode[] = ['standard', 'accu', 'calibration'];
+const VALID_TRANSPORTS: TransportKind[] = ['serial', 'ble'];
+
+function validateTransportsField(val: unknown, label: string, errors: string[]): void {
+  if (val === undefined) return;
+  if (!Array.isArray(val) || val.length === 0) {
+    errors.push(`${label}.transports 必须为非空数组`);
+    return;
+  }
+  val.forEach((t, idx) => {
+    if (!VALID_TRANSPORTS.includes(t as TransportKind)) {
+      errors.push(`${label}.transports[${idx}] "${String(t)}" 无效`);
+    }
+  });
+}
 
 export interface ValidationResult {
   valid: boolean;
@@ -98,6 +113,7 @@ export function validateProtocolConfig(input: unknown): ValidationResult {
       if (go.modeTag !== undefined && !VALID_MODE_TAGS.includes(go.modeTag as ModeTag)) {
         errors.push(`groups[${idx}].modeTag 无效`);
       }
+      validateTransportsField(go.transports, `groups[${idx}]`, errors);
     });
   }
 
@@ -210,6 +226,7 @@ export function validateProtocolConfig(input: unknown): ValidationResult {
       if (ro.modeTag !== undefined && !VALID_MODE_TAGS.includes(ro.modeTag as ModeTag)) {
         errors.push(`${label}: 无效的 modeTag ${String(ro.modeTag)}`);
       }
+      validateTransportsField(ro.transports, label, errors);
       if (ro.scale !== undefined && (typeof ro.scale !== 'number' || ro.scale === 0)) {
         errors.push(`${label}: scale 必须为非 0 数字`);
       }
@@ -248,6 +265,7 @@ export function validateProtocolConfig(input: unknown): ValidationResult {
             });
           }
         }
+        validateTransportsField(so.transports, `quickSections[${idx}]`, errors);
         if (so.kpiRegisterIds !== undefined) {
           if (!Array.isArray(so.kpiRegisterIds)) {
             errors.push(`quickSections[${idx}].kpiRegisterIds 必须为数组`);

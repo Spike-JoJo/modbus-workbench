@@ -21,6 +21,8 @@ export type ByteOrder = 'ABCD' | 'CDAB' | 'BADC' | 'DCBA';
 
 export type ModeTag = 'common' | 'standard' | 'accu' | 'calibration';
 
+export type TransportKind = 'serial' | 'ble';
+
 export interface SerialDefaults {
   baudRate: number;
   dataBits: 7 | 8;
@@ -34,6 +36,8 @@ export interface GroupDef {
   id: string;
   name: string;
   modeTag?: ModeTag;
+  /** 允许展示的传输通道；省略时默认仅串口 ['serial'] */
+  transports?: TransportKind[];
   description?: string;
 }
 
@@ -81,6 +85,8 @@ export interface RegisterDef {
   dangerous?: boolean;
   /** 模式标签：common 通用 / standard 常规模式 / accu ACCU模式 / calibration 校表模式 */
   modeTag?: ModeTag;
+  /** 允许展示的传输通道；省略时默认仅串口 ['serial'] */
+  transports?: TransportKind[];
   /** 若为 true，批量写时不允许与相邻寄存器合并，必须独立写入（如 RN8209C 0x0302 命令寄存器） */
   isolatedWrite?: boolean;
   description?: string;
@@ -97,6 +103,8 @@ export interface QuickSectionDef {
   icon?: QuickSectionIcon;
   /** 适用的模式视图列表；省略时在所有模式下均显示 */
   modes?: QuickViewMode[];
+  /** 允许展示的传输通道；省略时默认仅串口 ['serial'] */
+  transports?: TransportKind[];
   /** 在卡片顶部以 KPI 芯片醒目展示的寄存器 ID（应包含在 registerIds 中） */
   kpiRegisterIds?: string[];
   /** 按展示顺序引用的寄存器 ID 列表 */

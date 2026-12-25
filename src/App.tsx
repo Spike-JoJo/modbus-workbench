@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Lock } from 'lucide-react';
+import { KeyRound, Lock, LogOut, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { ConfigEditorView } from './components/ConfigEditorView';
+import { DeviceAuthModal, type DeviceAuthModalMode } from './components/DeviceAuthModal';
 import { LogMonitorView } from './components/LogMonitorView';
 import { TopBar, type ActiveTab } from './components/TopBar';
 import { WorkbenchView } from './components/WorkbenchView';
@@ -29,6 +30,21 @@ import {
   planBatchWriteChunks,
   type BatchWriteItem,
 } from './core/modbusRtu';
+import {
+  BleRecoveryState,
+  ModbusAuthRole,
+  changePinAuthenticated,
+  confirmRecoveryKeySaved,
+  loginWithRecoveryKey,
+  loginWithUserPin,
+  logoutDeviceAuth,
+  readDeviceAuthStatus,
+  readEncryptedRecoveryKey,
+  regenerateRecoveryKey,
+  setupInitialPinAndLogin,
+  type DeviceAuthSession,
+  type DeviceAuthStatus,
+} from './core/modbusAuth';
 import { stripAnsi } from './core/ansiParser';
 import { formatYmodemFileNameWithMd5 } from './core/md5';
 import { SerialModbusManager } from './core/serialManager';
@@ -123,6 +139,25 @@ export function App() {
   const [polling, setPolling] = useState(false);
   const [pollIntervalMs, setPollIntervalMs] = useState(1000);
   const [toast, setToast] = useState<string | null>(null);
+
+  const [deviceAuthStatus, setDeviceAuthStatus] = useState<DeviceAuthStatus | null>(null);
+  const [deviceAuthSession, setDeviceAuthSession] = useState<DeviceAuthSession | null>(null);
+  const [deviceAuthModalOpen, setDeviceAuthModalOpen] = useState(false);
+  const [deviceAuthModalMode, setDeviceAuthModalMode] = useState<DeviceAuthModalMode>('login');
+  const [deviceAuthBusy, setDeviceAuthBusy] = useState(false);
+  const [deviceAuthError, setDeviceAuthError] = useState<string | null>(null);
+  const [deviceAuthNotice, setDeviceAuthNotice] = useState<string | null>(null);
+  const [recoveryKeyPlain, setRecoveryKeyPlain] = useState<string | null>(null);
+
+  const isBleMode =
+    serialState.connected &&
+    (serialState.mode === 'webble' ||
+      (serialState.mode === 'mock' && serialState.mockChannel === 'ble'));
+  const bleWriteLocked =
+    isBleMode && deviceAuthStatus?.role !== ModbusAuthRole.L1_USER;
+  const bleWriteLockedReason = !deviceAuthStatus?.pinConfigured
+    ? '设备尚未设置初始蓝牙管理 PIN，请先完成首次设置并登录 L1'
+    : '蓝牙通道当前为 L0 只读（或恢复模式），请先输入 6 位 PIN 完成 L1 认证后再写入';
 
   const [ymodemFile, setYmodemFile] = useState<YmodemSelectedFile | null>(null);
   const [ymodemAutoAppendMd5, setYmodemAutoAppendMd5] = useState(true);
@@ -421,6 +456,12 @@ export function App() {
           setPolling(false);
           clearIdleMenuTimers();
           idleConsoleTailRef.current = '';
+          setDeviceAuthStatus(null);
+          setDeviceAuthSession(null);
+          setDeviceAuthModalOpen(false);
+          setDeviceAuthError(null);
+          setDeviceAuthNotice(null);
+          setRecoveryKeyPlain(null);
         }
       },
       onLog: (entry) => {
@@ -604,6 +645,293 @@ export function App() {
     showToast('已锁定协议配置权限');
   };
 
+  useEffect(() => {
+    if (isBleMode && (activeTab === 'ymodem' || activeTab === 'config')) {
+      setActiveTab('workbench');
+    }
+  }, [isBleMode, activeTab]);
+
+  // 本地 1 秒倒计时刷新会话 TTL / 锁定 / 首次激活窗口展示
+  useEffect(() => {
+    if (!serialState.connected || !deviceAuthStatus) return;
+    const hasTimer =
+      deviceAuthStatus.sessionTtlS > 0 ||
+      deviceAuthStatus.lockoutRemainS > 0 ||
+      deviceAuthStatus.setupRemainS > 0;
+    if (!hasTimer) return;
+    const timer = setInterval(() => {
+      setDeviceAuthStatus((prev) => {
+        if (!prev) return prev;
+        const nextTtl = Math.max(0, prev.sessionTtlS - 1);
+        const nextLock = Math.max(0, prev.lockoutRemainS - 1);
+        const nextSetup = Math.max(0, prev.setupRemainS - 1);
+        const expiredSession = prev.sessionTtlS > 0 && nextTtl === 0;
+        if (expiredSession) {
+          setDeviceAuthSession(null);
+        }
+        return {
+          ...prev,
+          role: expiredSession ? ModbusAuthRole.L0 : prev.role,
+          sessionTtlS: nextTtl,
+          lockoutRemainS: nextLock,
+          lockedOut: nextLock > 0,
+          setupRemainS: nextSetup,
+          setupWindowOpen: !prev.pinConfigured && nextSetup > 0,
+        };
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [
+    serialState.connected,
+    deviceAuthStatus?.sessionTtlS ? 1 : 0,
+    deviceAuthStatus?.lockoutRemainS ? 1 : 0,
+    deviceAuthStatus?.setupRemainS ? 1 : 0,
+  ]);
+
+  const refreshDeviceAuthStatus = useCallback(
+    async (silent = false): Promise<DeviceAuthStatus | null> => {
+      const mgr = managerRef.current;
+      if (!mgr || !mgr.getState().connected) return null;
+      try {
+        const st = await readDeviceAuthStatus(mgr, slaveRef.current);
+        setDeviceAuthStatus(st);
+        if (st.role === ModbusAuthRole.L0) {
+          setDeviceAuthSession(null);
+        }
+        return st;
+      } catch (err) {
+        if (!silent) {
+          showToast(`读取设备认证状态失败：${err instanceof Error ? err.message : String(err)}`);
+        }
+        return null;
+      }
+    },
+    [showToast]
+  );
+
+  const openDeviceAuthFlow = useCallback(
+    async (preferredMode?: DeviceAuthModalMode) => {
+      setDeviceAuthError(null);
+      setDeviceAuthNotice(null);
+      const st = (await refreshDeviceAuthStatus(true)) ?? deviceAuthStatus;
+      if (preferredMode) {
+        setDeviceAuthModalMode(preferredMode);
+        setDeviceAuthModalOpen(true);
+        return;
+      }
+      if (st && !st.pinConfigured) {
+        setDeviceAuthModalMode('setup_init');
+      } else if (st?.role === ModbusAuthRole.L1_RECOVERY) {
+        setDeviceAuthModalMode('change_pin');
+      } else if (st?.role === ModbusAuthRole.L1_USER) {
+        if (st.recoveryState === BleRecoveryState.PENDING_SAVE && deviceAuthSession) {
+          try {
+            setDeviceAuthBusy(true);
+            const mgr = managerRef.current;
+            if (mgr) {
+              const key = await readEncryptedRecoveryKey(
+                mgr,
+                slaveRef.current,
+                deviceAuthSession.sessionSecret,
+                deviceAuthSession.sessionNonce
+              );
+              setRecoveryKeyPlain(key);
+              setDeviceAuthModalMode('recovery_save');
+              setDeviceAuthModalOpen(true);
+              return;
+            }
+          } catch (err) {
+            setDeviceAuthError(err instanceof Error ? err.message : String(err));
+          } finally {
+            setDeviceAuthBusy(false);
+          }
+        }
+        setDeviceAuthModalMode('change_pin');
+      } else {
+        setDeviceAuthModalMode('login');
+      }
+      setDeviceAuthModalOpen(true);
+    },
+    [deviceAuthSession, deviceAuthStatus, refreshDeviceAuthStatus]
+  );
+
+  const handleSetupInitialPin = async (pin: string) => {
+    const mgr = managerRef.current;
+    if (!mgr) return;
+    setDeviceAuthBusy(true);
+    setDeviceAuthError(null);
+    setDeviceAuthNotice(null);
+    try {
+      const session = await setupInitialPinAndLogin(mgr, slaveRef.current, pin);
+      setDeviceAuthStatus(session.status);
+      setDeviceAuthSession(session);
+      showToast('蓝牙管理 PIN 设置成功，已自动提权 L1');
+      if (session.status.recoveryState === BleRecoveryState.PENDING_SAVE) {
+        const key = await readEncryptedRecoveryKey(
+          mgr,
+          slaveRef.current,
+          session.sessionSecret,
+          session.sessionNonce
+        );
+        setRecoveryKeyPlain(key);
+        setDeviceAuthModalMode('recovery_save');
+      } else {
+        setDeviceAuthModalOpen(false);
+      }
+    } catch (err) {
+      setDeviceAuthError(err instanceof Error ? err.message : String(err));
+      await refreshDeviceAuthStatus(true);
+    } finally {
+      setDeviceAuthBusy(false);
+    }
+  };
+
+  const handleLoginWithPin = async (pin: string) => {
+    const mgr = managerRef.current;
+    if (!mgr) return;
+    setDeviceAuthBusy(true);
+    setDeviceAuthError(null);
+    setDeviceAuthNotice(null);
+    try {
+      const session = await loginWithUserPin(mgr, slaveRef.current, pin);
+      setDeviceAuthStatus(session.status);
+      setDeviceAuthSession(session);
+      showToast('L1 认证成功，已解锁无感蓝牙写入权限');
+      if (session.status.recoveryState === BleRecoveryState.PENDING_SAVE) {
+        const key = await readEncryptedRecoveryKey(
+          mgr,
+          slaveRef.current,
+          session.sessionSecret,
+          session.sessionNonce
+        );
+        setRecoveryKeyPlain(key);
+        setDeviceAuthModalMode('recovery_save');
+      } else {
+        setDeviceAuthModalOpen(false);
+      }
+    } catch (err) {
+      setDeviceAuthError(err instanceof Error ? err.message : String(err));
+      await refreshDeviceAuthStatus(true);
+    } finally {
+      setDeviceAuthBusy(false);
+    }
+  };
+
+  const handleLoginWithRecovery = async (rawKey: string) => {
+    const mgr = managerRef.current;
+    if (!mgr) return;
+    setDeviceAuthBusy(true);
+    setDeviceAuthError(null);
+    setDeviceAuthNotice(null);
+    try {
+      const session = await loginWithRecoveryKey(mgr, slaveRef.current, rawKey);
+      setDeviceAuthStatus(session.status);
+      setDeviceAuthSession(session);
+      setDeviceAuthNotice('恢复密钥验证通过。请立即设置新的 6 位 PIN（完成后旧恢复密钥将自动清除）。');
+      setDeviceAuthModalMode('change_pin');
+    } catch (err) {
+      setDeviceAuthError(err instanceof Error ? err.message : String(err));
+      await refreshDeviceAuthStatus(true);
+    } finally {
+      setDeviceAuthBusy(false);
+    }
+  };
+
+  const handleConfirmRecoverySaved = async () => {
+    const mgr = managerRef.current;
+    if (!mgr) return;
+    setDeviceAuthBusy(true);
+    setDeviceAuthError(null);
+    try {
+      const st = await confirmRecoveryKeySaved(mgr, slaveRef.current);
+      setDeviceAuthStatus(st);
+      setRecoveryKeyPlain(null);
+      setDeviceAuthModalOpen(false);
+      showToast('已确认保存恢复密钥，可开始配置无感蓝牙');
+    } catch (err) {
+      setDeviceAuthError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDeviceAuthBusy(false);
+    }
+  };
+
+  const handleRegenerateRecovery = async () => {
+    const mgr = managerRef.current;
+    if (!mgr || !deviceAuthSession) return;
+    if (!window.confirm('重新生成恢复密钥将立即作废旧恢复密钥，确认继续？')) {
+      return;
+    }
+    setDeviceAuthBusy(true);
+    setDeviceAuthError(null);
+    setDeviceAuthNotice(null);
+    try {
+      const { recoveryKey, status } = await regenerateRecoveryKey(
+        mgr,
+        slaveRef.current,
+        deviceAuthSession.sessionSecret,
+        deviceAuthSession.sessionNonce
+      );
+      setDeviceAuthStatus(status);
+      setRecoveryKeyPlain(recoveryKey);
+      setDeviceAuthModalMode('recovery_save');
+      setDeviceAuthModalOpen(true);
+      showToast('已生成新的恢复密钥，请妥善保存');
+    } catch (err) {
+      showToast(`重新生成恢复密钥失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setDeviceAuthBusy(false);
+    }
+  };
+
+  const handleChangePin = async (newPin: string) => {
+    const mgr = managerRef.current;
+    if (!mgr || !deviceAuthSession) return;
+    const wasRecovery = deviceAuthStatus?.role === ModbusAuthRole.L1_RECOVERY;
+    setDeviceAuthBusy(true);
+    setDeviceAuthError(null);
+    try {
+      const st = await changePinAuthenticated(
+        mgr,
+        slaveRef.current,
+        newPin,
+        deviceAuthSession.sessionSecret,
+        deviceAuthSession.sessionNonce
+      );
+      setDeviceAuthStatus(st);
+      setDeviceAuthSession(null);
+      setRecoveryKeyPlain(null);
+      setDeviceAuthModalMode('login');
+      setDeviceAuthNotice(
+        wasRecovery
+          ? '新 PIN 已生效，旧恢复密钥已清除！请用新 PIN 登录一次以生成新的恢复密钥。'
+          : '新 PIN 已生效，当前会话已退回 L0，请用新 PIN 重新登录。'
+      );
+      showToast('PIN 修改成功，请用新 PIN 重新登录');
+    } catch (err) {
+      setDeviceAuthError(err instanceof Error ? err.message : String(err));
+      await refreshDeviceAuthStatus(true);
+    } finally {
+      setDeviceAuthBusy(false);
+    }
+  };
+
+  const handleLogoutDeviceAuth = async () => {
+    const mgr = managerRef.current;
+    if (!mgr) return;
+    setDeviceAuthBusy(true);
+    try {
+      const st = await logoutDeviceAuth(mgr, slaveRef.current);
+      setDeviceAuthStatus(st);
+      setDeviceAuthSession(null);
+      setRecoveryKeyPlain(null);
+      showToast('已退出 L1 认证，回到 L0 只读状态');
+    } catch (err) {
+      showToast(`退出认证失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setDeviceAuthBusy(false);
+    }
+  };
+
   const handleConnectSerial = async () => {
     try {
       await managerRef.current?.connectWebSerial();
@@ -616,7 +944,27 @@ export function App() {
   const handleConnectBluetooth = async () => {
     try {
       await managerRef.current?.connectWebBluetooth();
-      showToast('蓝牙连接成功');
+      showToast('蓝牙连接成功（仅开放无感蓝牙与认证区）');
+      const st = await refreshDeviceAuthStatus(true);
+      if (st) {
+        if (!st.pinConfigured) {
+          setDeviceAuthError(null);
+          setDeviceAuthNotice(null);
+          setDeviceAuthModalMode('setup_init');
+          setDeviceAuthModalOpen(true);
+        } else if (st.role === ModbusAuthRole.L0) {
+          setDeviceAuthError(null);
+          setDeviceAuthNotice(null);
+          setDeviceAuthModalMode('login');
+          setDeviceAuthModalOpen(true);
+        }
+      }
+      const bleReadable = config.registers.filter(
+        (r) => r.transports?.includes('ble') && r.access !== 'wo'
+      );
+      if (bleReadable.length > 0) {
+        void handleBatchRead(bleReadable, true);
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
     }
@@ -858,11 +1206,23 @@ export function App() {
         const msg = err instanceof Error ? err.message : String(err);
         markRegError(reg.id, msg);
         showToast(`写入 ${reg.name} 失败：${msg}`);
+        if (isBleMode && msg.includes('0x04')) {
+          void refreshDeviceAuthStatus(true);
+        }
       } finally {
         setBusy(false);
       }
     },
-    [serialState.connected, draftInputs, handleReadSingle, markRegError, setRegFeedback, showToast]
+    [
+      serialState.connected,
+      draftInputs,
+      handleReadSingle,
+      isBleMode,
+      markRegError,
+      refreshDeviceAuthStatus,
+      setRegFeedback,
+      showToast,
+    ]
   );
 
   const handleBatchWriteDirty = useCallback(
@@ -1190,6 +1550,145 @@ export function App() {
     }
   };
 
+  const bleAuthBanner = isBleMode ? (
+    <div
+      className={`device-auth-banner ${
+        deviceAuthStatus?.role === ModbusAuthRole.L1_USER
+          ? 'is-l1'
+          : deviceAuthStatus && !deviceAuthStatus.pinConfigured
+            ? 'is-init'
+            : 'is-locked'
+      }`}
+    >
+      <div className="device-auth-banner-info">
+        {deviceAuthStatus?.role === ModbusAuthRole.L1_USER ? (
+          <>
+            <ShieldCheck size={16} style={{ color: '#4ade80', flexShrink: 0 }} />
+            <div>
+              <strong>L1 已认证</strong>
+              <span>
+                {' '}
+                · 已解锁无感蓝牙控制（会话剩余 {deviceAuthStatus.sessionTtlS}s，断开自动失效）
+              </span>
+              {deviceAuthStatus.recoveryState === BleRecoveryState.PENDING_SAVE && (
+                <span className="device-auth-pending-tag"> · 恢复密钥待保存确认</span>
+              )}
+            </div>
+          </>
+        ) : deviceAuthStatus && !deviceAuthStatus.pinConfigured ? (
+          <>
+            <ShieldAlert size={16} style={{ color: '#fbbf24', flexShrink: 0 }} />
+            <div>
+              <strong>尚未设置初始蓝牙 PIN</strong>
+              <span>
+                {deviceAuthStatus.setupWindowOpen
+                  ? ` · 请在激活窗口内设置 6 位管理 PIN（剩余 ${deviceAuthStatus.setupRemainS}s），当前仅 L0 只读`
+                  : ' · 首次激活窗口已超时，请重启充电桩或通过串口重置 PIN'}
+              </span>
+            </div>
+          </>
+        ) : deviceAuthStatus?.role === ModbusAuthRole.L1_RECOVERY ? (
+          <>
+            <KeyRound size={16} style={{ color: '#fbbf24', flexShrink: 0 }} />
+            <div>
+              <strong>恢复模式 (仅允许重置 PIN)</strong>
+              <span> · 请先设置新 PIN，再以新 PIN 登录解锁无感蓝牙</span>
+            </div>
+          </>
+        ) : (
+          <>
+            <Lock size={16} style={{ color: '#38bdf8', flexShrink: 0 }} />
+            <div>
+              <strong>蓝牙通道当前为 L0 只读</strong>
+              <span>
+                {' '}
+                · 可读取无感蓝牙状态；修改开关、开启配对或清空绑定前请先输入 6 位 PIN 提权
+                {deviceAuthStatus?.lockedOut && deviceAuthStatus.lockoutRemainS > 0
+                  ? `（锁定冷却中 ${deviceAuthStatus.lockoutRemainS}s）`
+                  : ''}
+              </span>
+            </div>
+          </>
+        )}
+      </div>
+
+      <div className="device-auth-banner-actions">
+        <button
+          className="btn btn-xs"
+          disabled={deviceAuthBusy}
+          onClick={() => void refreshDeviceAuthStatus(false)}
+          title="重新读取 0x0340–0x0345 设备认证状态"
+        >
+          <RefreshCw size={12} />
+          刷新
+        </button>
+
+        {deviceAuthStatus?.role === ModbusAuthRole.L1_USER ? (
+          <>
+            {deviceAuthStatus.recoveryState === BleRecoveryState.PENDING_SAVE && (
+              <button
+                className="btn btn-xs btn-warning"
+                disabled={deviceAuthBusy}
+                onClick={() => void openDeviceAuthFlow()}
+              >
+                <KeyRound size={12} />
+                查看并保存恢复密钥
+              </button>
+            )}
+            <button
+              className="btn btn-xs"
+              disabled={deviceAuthBusy}
+              onClick={() => void openDeviceAuthFlow('change_pin')}
+            >
+              修改 PIN
+            </button>
+            <button
+              className="btn btn-xs"
+              disabled={deviceAuthBusy}
+              onClick={() => void handleRegenerateRecovery()}
+            >
+              重新生成恢复密钥
+            </button>
+            <button
+              className="btn btn-xs btn-danger"
+              disabled={deviceAuthBusy}
+              onClick={() => void handleLogoutDeviceAuth()}
+            >
+              <LogOut size={12} />
+              退出 L1
+            </button>
+          </>
+        ) : deviceAuthStatus && !deviceAuthStatus.pinConfigured ? (
+          <button
+            className="btn btn-xs btn-primary"
+            disabled={deviceAuthBusy}
+            onClick={() => void openDeviceAuthFlow('setup_init')}
+          >
+            <KeyRound size={12} />
+            设置初始 PIN
+          </button>
+        ) : deviceAuthStatus?.role === ModbusAuthRole.L1_RECOVERY ? (
+          <button
+            className="btn btn-xs btn-warning"
+            disabled={deviceAuthBusy}
+            onClick={() => void openDeviceAuthFlow('change_pin')}
+          >
+            设置新 PIN
+          </button>
+        ) : (
+          <button
+            className="btn btn-xs btn-primary"
+            disabled={deviceAuthBusy}
+            onClick={() => void openDeviceAuthFlow('login')}
+          >
+            <Lock size={12} />
+            输入 PIN 认证
+          </button>
+        )}
+      </div>
+    </div>
+  ) : null;
+
   return (
     <div className="app-shell">
       <TopBar
@@ -1214,12 +1713,19 @@ export function App() {
         protocolName={config.protocolName}
         ymodemActive={ymodemTransferring}
         ymodemPercent={ymodemPercent}
+        isBleMode={isBleMode}
+        deviceAuthStatus={deviceAuthStatus}
+        onOpenDeviceAuth={() => void openDeviceAuthFlow()}
       />
 
       {activeTab === 'workbench' && (
         <WorkbenchView
           config={config}
           connected={serialState.connected}
+          isBleMode={isBleMode}
+          writeDisabled={bleWriteLocked}
+          writeDisabledReason={bleWriteLockedReason}
+          authBanner={bleAuthBanner}
           values={values}
           feedbacks={feedbacks}
           draftInputs={draftInputs}
@@ -1336,6 +1842,30 @@ export function App() {
           }}
         />
       )}
+
+      <DeviceAuthModal
+        open={deviceAuthModalOpen}
+        mode={deviceAuthModalMode}
+        status={deviceAuthStatus}
+        recoveryKeyPlain={recoveryKeyPlain}
+        busy={deviceAuthBusy}
+        error={deviceAuthError}
+        infoNotice={deviceAuthNotice}
+        onModeChange={(m) => {
+          setDeviceAuthError(null);
+          setDeviceAuthNotice(null);
+          setDeviceAuthModalMode(m);
+        }}
+        onClose={() => setDeviceAuthModalOpen(false)}
+        onRefreshStatus={async () => {
+          await refreshDeviceAuthStatus(false);
+        }}
+        onSetupInitialPin={handleSetupInitialPin}
+        onLoginPin={handleLoginWithPin}
+        onLoginRecovery={handleLoginWithRecovery}
+        onConfirmRecoverySaved={handleConfirmRecoverySaved}
+        onChangePin={handleChangePin}
+      />
 
       {unlockModalOpen && (
         <div

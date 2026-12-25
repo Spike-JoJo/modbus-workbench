@@ -1,5 +1,6 @@
-import { Activity, Bluetooth, Cpu, Lock, Plug, PlugZap, Settings2, Terminal, Unlock, Upload } from 'lucide-react';
+import { Activity, Bluetooth, Cpu, KeyRound, Lock, Plug, PlugZap, Settings2, ShieldCheck, Terminal, Unlock, Upload } from 'lucide-react';
 import { SerialModbusManager } from '../core/serialManager';
+import { ModbusAuthRole, type DeviceAuthStatus } from '../core/modbusAuth';
 import type { SerialConnectionState } from '../types/serial';
 
 export type ActiveTab = 'workbench' | 'ymodem' | 'config' | 'logs';
@@ -26,6 +27,9 @@ interface TopBarProps {
   protocolName: string;
   ymodemActive?: boolean;
   ymodemPercent?: number;
+  isBleMode?: boolean;
+  deviceAuthStatus?: DeviceAuthStatus | null;
+  onOpenDeviceAuth?: () => void;
 }
 
 const BAUD_RATES = [4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
@@ -52,9 +56,12 @@ export function TopBar({
   protocolName,
   ymodemActive = false,
   ymodemPercent = 0,
+  isBleMode = false,
+  deviceAuthStatus = null,
+  onOpenDeviceAuth,
 }: TopBarProps) {
   const webSerialSupported = SerialModbusManager.isWebSerialSupported();
-  const showSerialParams = webSerialSupported && serialState.mode !== 'webble';
+  const showSerialParams = webSerialSupported && !isBleMode;
   const dotClass = !serialState.connected
     ? 'brand-dot'
     : serialState.mode === 'mock'
@@ -76,17 +83,19 @@ export function TopBar({
             onClick={() => onTabChange('workbench')}
           >
             <Activity size={14} />
-            工作台
+            {isBleMode ? '无感蓝牙' : '工作台'}
           </button>
-          <button
-            className={`nav-tab ${activeTab === 'ymodem' ? 'active' : ''}`}
-            onClick={() => onTabChange('ymodem')}
-          >
-            <Upload size={14} />
-            YMODEM 升级
-            {ymodemActive && <span className="badge-relay-live">{ymodemPercent}%</span>}
-          </button>
-          {canEditConfig && (
+          {!isBleMode && (
+            <button
+              className={`nav-tab ${activeTab === 'ymodem' ? 'active' : ''}`}
+              onClick={() => onTabChange('ymodem')}
+            >
+              <Upload size={14} />
+              YMODEM 升级
+              {ymodemActive && <span className="badge-relay-live">{ymodemPercent}%</span>}
+            </button>
+          )}
+          {canEditConfig && !isBleMode && (
             <button
               className={`nav-tab ${activeTab === 'config' ? 'active' : ''}`}
               onClick={() => onTabChange('config')}
@@ -100,7 +109,7 @@ export function TopBar({
             onClick={() => onTabChange('logs')}
           >
             <Terminal size={14} />
-            串口日志与报文
+            {isBleMode ? '蓝牙报文' : '串口日志与报文'}
             {relayRunning && (
               <span
                 className="badge-relay-live"
@@ -222,6 +231,44 @@ export function TopBar({
           </div>
         ) : (
           <div className="topbar-connect-actions">
+            {onOpenDeviceAuth && (
+              <button
+                className={`btn btn-xs device-auth-pill ${
+                  deviceAuthStatus?.role === ModbusAuthRole.L1_USER
+                    ? 'is-l1'
+                    : deviceAuthStatus?.role === ModbusAuthRole.L1_RECOVERY
+                      ? 'is-recovery'
+                      : isBleMode
+                        ? 'is-locked'
+                        : ''
+                }`}
+                onClick={onOpenDeviceAuth}
+                title="查看或切换充电桩设备权限（L0 只读 / L1 PIN 认证 / 恢复密钥）"
+              >
+                {deviceAuthStatus?.role === ModbusAuthRole.L1_USER ? (
+                  <>
+                    <ShieldCheck size={12} />
+                    L1 已认证
+                    {deviceAuthStatus.sessionTtlS > 0 && ` (${deviceAuthStatus.sessionTtlS}s)`}
+                  </>
+                ) : deviceAuthStatus?.role === ModbusAuthRole.L1_RECOVERY ? (
+                  <>
+                    <KeyRound size={12} />
+                    恢复模式
+                  </>
+                ) : deviceAuthStatus && !deviceAuthStatus.pinConfigured ? (
+                  <>
+                    <KeyRound size={12} />
+                    需设 PIN
+                  </>
+                ) : (
+                  <>
+                    <Lock size={12} />
+                    {isBleMode ? 'L0 只读 · 解锁' : '设备认证'}
+                  </>
+                )}
+              </button>
+            )}
             <span className="badge badge-rw topbar-port-badge" title={serialState.portLabel}>
               {serialState.portLabel}
             </span>

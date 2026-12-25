@@ -36,6 +36,7 @@ export interface PendingModbusRequest {
 export interface SerialConnectionState {
   connected: boolean;
   mode: 'webserial' | 'webble' | 'mock';
+  mockChannel?: 'serial' | 'ble';
   portLabel: string;
   baudRate: number;
   dataBits: 7 | 8;

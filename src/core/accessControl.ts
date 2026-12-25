@@ -73,7 +73,7 @@ function rotr(x: number, n: number): number {
   return (x >>> n) | (x << (32 - n));
 }
 
-export function sha256HexFallback(bytes: Uint8Array): string {
+export function sha256BytesFallback(bytes: Uint8Array): Uint8Array {
   const bitLenHi = Math.floor((bytes.length * 8) / 0x100000000);
   const bitLenLo = (bytes.length * 8) >>> 0;
   const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
@@ -142,8 +142,22 @@ export function sha256HexFallback(bytes: Uint8Array): string {
     h7 = (h7 + h) >>> 0;
   }
 
-  return [h0, h1, h2, h3, h4, h5, h6, h7]
-    .map((n) => n.toString(16).padStart(8, '0'))
+  const out = new Uint8Array(32);
+  const outView = new DataView(out.buffer);
+  outView.setUint32(0, h0, false);
+  outView.setUint32(4, h1, false);
+  outView.setUint32(8, h2, false);
+  outView.setUint32(12, h3, false);
+  outView.setUint32(16, h4, false);
+  outView.setUint32(20, h5, false);
+  outView.setUint32(24, h6, false);
+  outView.setUint32(28, h7, false);
+  return out;
+}
+
+export function sha256HexFallback(bytes: Uint8Array): string {
+  return Array.from(sha256BytesFallback(bytes))
+    .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
 }
 

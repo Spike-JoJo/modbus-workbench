@@ -64,7 +64,8 @@
       "id": "ble_seamless",
       "name": "无感蓝牙充电 (BLE)",
       "modeTag": "common",
-      "description": "0x0320–0x0325 无感蓝牙开关、手动配对窗口、绑定手机管理与状态（需固件开启 AEV_USE_BLE_SEAMLESS=1）"
+      "transports": ["serial", "ble"],
+      "description": "0x0320–0x0325 无感蓝牙开关、手动配对窗口、绑定手机管理与状态（蓝牙通道需 L1 PIN 认证后写入）"
     }
   ],
   "quickSections": [
@@ -150,9 +151,10 @@
     {
       "id": "ble_seamless_card",
       "title": "无感蓝牙配置与配对",
-      "subtitle": "无感使能（默认关闭）、手动开启配对窗口与已绑定手机管理（0x0320–0x0325）",
+      "subtitle": "无感使能（默认关闭）、手动配对窗口与已绑定手机管理（蓝牙通道写入需 L1 认证）",
       "icon": "cellular",
       "modes": ["standard"],
+      "transports": ["serial", "ble"],
       "kpiRegisterIds": [
         "ble_smls_state",
         "ble_smls_bond_count",
@@ -164,7 +166,8 @@
         "ble_smls_clear_bonds",
         "ble_smls_bond_count",
         "ble_smls_max_bonds",
-        "ble_smls_state"
+        "ble_smls_state",
+        "ble_auth_reset"
       ]
     },
     {
@@ -1887,7 +1890,8 @@
         "1": "开启"
       },
       "modeTag": "common",
-      "description": "0x0320：运行期无感蓝牙启充开关（持久化到 FlashDB，需配合保存参数或等待自动落盘）"
+      "transports": ["serial", "ble"],
+      "description": "0x0320：运行期无感蓝牙启充开关（蓝牙通道需 L1 认证，修改后立即落盘 FlashDB）"
     },
     {
       "id": "ble_smls_pair_window",
@@ -1902,7 +1906,8 @@
       "dataType": "uint16",
       "unit": "s",
       "modeTag": "common",
-      "description": "0x0321：读=剩余配对秒数；写 1~300 手动开启配对窗口（如 60），写 0 立即关闭；已达绑定上限时写入会返回非法值"
+      "transports": ["serial", "ble"],
+      "description": "0x0321：读=剩余配对秒数；写 1~300 手动开启配对窗口（如 60），写 0 立即关闭（蓝牙通道需 L1 认证）"
     },
     {
       "id": "ble_smls_clear_bonds",
@@ -1918,7 +1923,8 @@
       "dangerous": true,
       "isolatedWrite": true,
       "modeTag": "common",
-      "description": "0x0322：写入 0xFF00 触发清空 ESP 模组内所有已绑定手机并关闭配对窗口"
+      "transports": ["serial", "ble"],
+      "description": "0x0322：写入 0xFF00 触发清空 ESP 模组内所有已绑定手机并关闭配对窗口（蓝牙通道需 L1 认证）"
     },
     {
       "id": "ble_smls_bond_count",
@@ -1932,6 +1938,7 @@
       "dataType": "uint16",
       "unit": "台",
       "modeTag": "common",
+      "transports": ["serial", "ble"],
       "description": "0x0323：ESP 模组当前持久化的已绑定手机数量（AT+BLEENCDEV?）"
     },
     {
@@ -1946,6 +1953,7 @@
       "dataType": "uint16",
       "unit": "台",
       "modeTag": "common",
+      "transports": ["serial", "ble"],
       "description": "0x0324：固件编译宏 AEV_BLE_SEAMLESS_MAX_BONDS 配置的最大绑定台数（默认 3 台）"
     },
     {
@@ -1967,7 +1975,25 @@
         "5": "已认证且本枪锁存"
       },
       "modeTag": "common",
+      "transports": ["serial", "ble"],
       "description": "0x0325：当前无感蓝牙状态机；拔枪回 12V 后解除单次插枪锁存"
+    },
+    {
+      "id": "ble_auth_reset",
+      "code": "AUTH_0F",
+      "name": "重置蓝牙管理 PIN 与恢复密钥",
+      "group": "ble_seamless",
+      "address": 847,
+      "length": 1,
+      "writeFunc": 6,
+      "access": "wo",
+      "dataType": "trigger",
+      "triggerValue": 65280,
+      "dangerous": true,
+      "isolatedWrite": true,
+      "modeTag": "common",
+      "transports": ["serial"],
+      "description": "0x034F：仅限串口运维兜底；写入 0xFF00 清空蓝牙管理 PIN 与恢复密钥，并重新开启 10 分钟首次激活窗口"
     }
   ]
 }

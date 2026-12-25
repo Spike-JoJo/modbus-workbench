@@ -168,9 +168,11 @@ describe('aevac-rtx5 default config', () => {
       ['ble_smls_bond_count', 0x0323],
       ['ble_smls_max_bonds', 0x0324],
       ['ble_smls_state', 0x0325],
+      ['ble_auth_reset', 0x034f],
     ]);
     expect(bleRegs.find((r) => r.id === 'ble_smls_clear_bonds')?.dangerous).toBe(true);
     expect(bleRegs.find((r) => r.id === 'ble_smls_clear_bonds')?.isolatedWrite).toBe(true);
+    expect(bleRegs.find((r) => r.id === 'ble_auth_reset')?.transports).toEqual(['serial']);
 
     // 模拟未包含无感蓝牙分组/寄存器的旧缓存，应自动补齐分组、寄存器及常用卡片
     const legacy = structuredClone(defaultJson) as ProtocolConfig;
@@ -181,7 +183,7 @@ describe('aevac-rtx5 default config', () => {
     const migrated = mergeDefaultQuickMeta(legacy);
     expect(validateProtocolConfig(migrated).valid).toBe(true);
     expect(migrated.groups.some((g) => g.id === 'ble_seamless')).toBe(true);
-    expect(migrated.registers.filter((r) => r.group === 'ble_seamless').length).toBe(6);
+    expect(migrated.registers.filter((r) => r.group === 'ble_seamless').length).toBe(7);
     expect(migrated.quickSections?.some((s) => s.id === 'ble_seamless_card')).toBe(true);
   });
 

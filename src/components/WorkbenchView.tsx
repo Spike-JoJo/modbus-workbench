@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   CheckSquare,
   DownloadCloud,
@@ -28,6 +28,10 @@ const QUICK_GROUP_ID = '__QUICK__';
 interface WorkbenchViewProps {
   config: ProtocolConfig;
   connected: boolean;
+  isBleMode?: boolean;
+  writeDisabled?: boolean;
+  writeDisabledReason?: string;
+  authBanner?: ReactNode;
   values: Record<string, RegisterRuntimeValue>;
   feedbacks: Record<string, RegisterFeedback>;
   draftInputs: Record<string, string>;
@@ -57,6 +61,10 @@ const MODE_LABELS: Record<QuickViewMode, string> = {
 export function WorkbenchView({
   config,
   connected,
+  isBleMode = false,
+  writeDisabled = false,
+  writeDisabledReason,
+  authBanner,
   values,
   feedbacks,
   draftInputs,
@@ -110,20 +118,44 @@ export function WorkbenchView({
     setListViewMode(mode);
   };
 
+  useEffect(() => {
+    if (isBleMode) {
+      setModeFilter('standard');
+      setSelectedGroup(allQuickSections.some((s) => s.transports?.includes('ble')) ? QUICK_GROUP_ID : 'ALL');
+      setQuickViewMode('cards');
+    }
+  }, [isBleMode, allQuickSections]);
+
+  const matchesTransport = (transports?: ('serial' | 'ble')[]): boolean => {
+    if (!isBleMode) return true;
+    return Boolean(transports?.includes('ble'));
+  };
+
+  const transportRegisters = useMemo(
+    () => config.registers.filter((r) => matchesTransport(r.transports)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [config.registers, isBleMode]
+  );
+
   const activeQuickSections = useMemo(
-    () => allQuickSections.filter((sec) => !sec.modes || sec.modes.includes(modeFilter)),
-    [allQuickSections, modeFilter]
+    () =>
+      allQuickSections.filter(
+        (sec) =>
+          matchesTransport(sec.transports) && (!sec.modes || sec.modes.includes(modeFilter))
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [allQuickSections, modeFilter, isBleMode]
   );
 
   const hasQuickConfig = activeQuickSections.length > 0;
 
   const registerMap = useMemo(() => {
     const map = new Map<string, RegisterDef>();
-    for (const r of config.registers) {
+    for (const r of transportRegisters) {
       map.set(r.id, r);
     }
     return map;
-  }, [config.registers]);
+  }, [transportRegisters]);
 
   const quickRegisterIdList = useMemo(() => {
     const seen = new Set<string>();
@@ -143,10 +175,12 @@ export function WorkbenchView({
 
   const quickActions = useMemo(
     () =>
-      (config.quickActionIds ?? [])
-        .map((id) => registerMap.get(id))
-        .filter((r): r is RegisterDef => Boolean(r)),
-    [config.quickActionIds, registerMap]
+      isBleMode
+        ? []
+        : (config.quickActionIds ?? [])
+            .map((id) => registerMap.get(id))
+            .filter((r): r is RegisterDef => Boolean(r)),
+    [config.quickActionIds, registerMap, isBleMode]
   );
 
   const isQuickSelected = hasQuickConfig && selectedGroup === QUICK_GROUP_ID;
@@ -160,10 +194,12 @@ export function WorkbenchView({
 
   const visibleGroups = useMemo(() => {
     return config.groups.filter((g) => {
+      if (!matchesTransport(g.transports)) return false;
       if (matchesModeFilter(g.modeTag)) return true;
-      return config.registers.some((r) => r.group === g.id && matchesModeFilter(r.modeTag));
+      return transportRegisters.some((r) => r.group === g.id && matchesModeFilter(r.modeTag));
     });
-  }, [config.groups, config.registers, modeFilter]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [config.groups, transportRegisters, modeFilter, isBleMode]);
 
   const visibleRegisters = useMemo(() => {
     const kw = search.trim().toLowerCase();
@@ -171,7 +207,7 @@ export function WorkbenchView({
       ? quickRegisterIdList
           .map((id) => registerMap.get(id))
           .filter((r): r is RegisterDef => Boolean(r))
-      : config.registers;
+      : transportRegisters;
 
     return baseList.filter((r) => {
       if (!isQuickSelected && !matchesModeFilter(r.modeTag)) return false;
@@ -195,7 +231,7 @@ export function WorkbenchView({
       );
     });
   }, [
-    config.registers,
+    transportRegisters,
     isQuickSelected,
     quickRegisterIdList,
     quickRegisterIdSet,
@@ -265,7 +301,8 @@ export function WorkbenchView({
       return (
         <button
           className={`btn btn-xs ${reg.dangerous ? 'btn-danger' : 'btn-warning'}`}
-          disabled={!connected || busy}
+          disabled={!connected || busy || writeDisabled}
+          title={writeDisabled ? writeDisabledReason ?? '请先完成设备认证' : reg.description}
           onClick={() => {
             if (
               reg.dangerous &&
@@ -343,14 +380,20 @@ export function WorkbenchView({
         {canWrite && reg.dataType !== 'trigger' && (
           <button
             className={`btn btn-xs ${isDirty ? 'btn-warning' : 'btn-primary'}`}
-            disabled={!connected || busy || (!allowEmptyWrite && draft.trim() === '')}
+            disabled={!connected || busy || writeDisabled || (!allowEmptyWrite && draft.trim() === '')}
             onClick={() => {
               if (reg.dangerous && !window.confirm(`确认向“${reg.name}”写入值 "${draft}"？`)) {
                 return;
               }
               void onWriteSingle(reg, draft);
             }}
-            title={allowEmptyWrite && draft === '' ? `写入空值以清空 ${reg.name}` : '写入该寄存器'}
+            title={
+              writeDisabled
+                ? writeDisabledReason ?? '请先完成设备认证'
+                : allowEmptyWrite && draft === ''
+                  ? `写入空值以清空 ${reg.name}`
+                  : '写入该寄存器'
+            }
           >
             <CheckSquare size={12} />
             写
@@ -364,38 +407,48 @@ export function WorkbenchView({
     <div className="main-content">
       {/* 左侧边栏：模式筛选 + 分组 + 快捷切换 */}
       <aside className="sidebar">
-        <div>
-          <div className="sidebar-section-title">模式视图</div>
-          <div className="mode-pills">
-            {(['standard', 'accu', 'calibration'] as const).map((m) => (
-              <button
-                key={m}
-                className={`mode-pill ${modeFilter === m ? 'active' : ''}`}
-                onClick={() => {
-                  setModeFilter(m);
-                  if (selectedGroup !== QUICK_GROUP_ID) {
-                    setSelectedGroup('ALL');
-                  }
-                }}
-              >
-                {MODE_LABELS[m]}
-              </button>
-            ))}
+        {!isBleMode && (
+          <div>
+            <div className="sidebar-section-title">模式视图</div>
+            <div className="mode-pills">
+              {(['standard', 'accu', 'calibration'] as const).map((m) => (
+                <button
+                  key={m}
+                  className={`mode-pill ${modeFilter === m ? 'active' : ''}`}
+                  onClick={() => {
+                    setModeFilter(m);
+                    if (selectedGroup !== QUICK_GROUP_ID) {
+                      setSelectedGroup('ALL');
+                    }
+                  }}
+                >
+                  {MODE_LABELS[m]}
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
+        )}
 
         <div>
-          <div className="sidebar-section-title">寄存器分组</div>
+          <div className="sidebar-section-title">
+            {isBleMode ? '蓝牙开放功能' : '寄存器分组'}
+          </div>
           <div className="group-list">
             {hasQuickConfig && (
               <button
                 className={`group-item group-item-quick ${isQuickSelected ? 'active' : ''}`}
                 onClick={() => setSelectedGroup(QUICK_GROUP_ID)}
-                title={`当前模式（${MODE_LABELS[modeFilter]}）的专属常用配置`}
+                title={
+                  isBleMode
+                    ? '无感蓝牙专用控制卡片'
+                    : `当前模式（${MODE_LABELS[modeFilter]}）的专属常用配置`
+                }
               >
                 <span className="group-quick-label">
                   <Star size={13} />
-                  常用配置 ({MODE_LABELS[modeFilter].replace('模式', '')})
+                  {isBleMode
+                    ? '无感蓝牙卡片'
+                    : `常用配置 (${MODE_LABELS[modeFilter].replace('模式', '')})`}
                 </span>
                 <span className="val-hex">{quickRegisterIdList.length}</span>
               </button>
@@ -404,13 +457,13 @@ export function WorkbenchView({
               className={`group-item ${selectedGroup === 'ALL' ? 'active' : ''}`}
               onClick={() => setSelectedGroup('ALL')}
             >
-              <span>全部可见寄存器</span>
+              <span>{isBleMode ? '无感蓝牙寄存器列表' : '全部可见寄存器'}</span>
               <span className="val-hex">
-                {config.registers.filter((r) => matchesModeFilter(r.modeTag)).length}
+                {transportRegisters.filter((r) => matchesModeFilter(r.modeTag)).length}
               </span>
             </button>
             {visibleGroups.map((g) => {
-              const count = config.registers.filter(
+              const count = transportRegisters.filter(
                 (r) => r.group === g.id && matchesModeFilter(r.modeTag)
               ).length;
               return (
@@ -430,72 +483,77 @@ export function WorkbenchView({
           </div>
         </div>
 
-        <div className="quick-card">
-          <div className="sidebar-section-title" style={{ marginBottom: 0 }}>
-            模式与校表快捷指令
-          </div>
-          <div style={{ fontSize: 11, color: 'var(--text-dim)' }}>ACCU 映射切换 (P108 / 0x006B)</div>
-          <div className="quick-btn-row">
-            <button
-              className="btn btn-xs"
-              disabled={!connected || busy}
-              onClick={() => {
-                setModeFilter('standard');
-                setSelectedGroup('ALL');
-                void onQuickModeWrite(107, 0, '切换常规模式 (P108=0)');
-              }}
-            >
-              常规模式 (0)
-            </button>
-            <button
-              className="btn btn-xs"
-              disabled={!connected || busy}
-              onClick={() => {
-                setModeFilter('accu');
-                setSelectedGroup('ALL');
-                void onQuickModeWrite(107, 1, '切换 ACCU 模式 (P108=1)');
-              }}
-            >
-              ACCU (1)
-            </button>
-          </div>
+        {!isBleMode && (
+          <div className="quick-card">
+            <div className="sidebar-section-title" style={{ marginBottom: 0 }}>
+              模式与校表快捷指令
+            </div>
+            <div style={{ fontSize: 11, color: 'var(--text-dim)' }}>ACCU 映射切换 (P108 / 0x006B)</div>
+            <div className="quick-btn-row">
+              <button
+                className="btn btn-xs"
+                disabled={!connected || busy}
+                onClick={() => {
+                  setModeFilter('standard');
+                  setSelectedGroup('ALL');
+                  void onQuickModeWrite(107, 0, '切换常规模式 (P108=0)');
+                }}
+              >
+                常规模式 (0)
+              </button>
+              <button
+                className="btn btn-xs"
+                disabled={!connected || busy}
+                onClick={() => {
+                  setModeFilter('accu');
+                  setSelectedGroup('ALL');
+                  void onQuickModeWrite(107, 1, '切换 ACCU 模式 (P108=1)');
+                }}
+              >
+                ACCU (1)
+              </button>
+            </div>
 
-          <div style={{ fontSize: 11, color: 'var(--text-dim)', marginTop: 4 }}>
-            RN8209C 校表 (0x0302，需常规模式)
+            <div style={{ fontSize: 11, color: 'var(--text-dim)', marginTop: 4 }}>
+              RN8209C 校表 (0x0302，需常规模式)
+            </div>
+            <div className="quick-btn-row">
+              <button
+                className="btn btn-xs btn-success"
+                disabled={!connected || busy}
+                onClick={() => {
+                  setModeFilter('calibration');
+                  setSelectedGroup('rn8209_cal');
+                  void onQuickModeWrite(0x0302, 6, '开始校表 (CMD_PREPARE=6)');
+                }}
+              >
+                开始校表 (6)
+              </button>
+              <button
+                className="btn btn-xs btn-warning"
+                disabled={!connected || busy}
+                onClick={() => void onQuickModeWrite(0x0302, 7, '结束校表 (CMD_FINISH=7)')}
+              >
+                结束校表 (7)
+              </button>
+            </div>
           </div>
-          <div className="quick-btn-row">
-            <button
-              className="btn btn-xs btn-success"
-              disabled={!connected || busy}
-              onClick={() => {
-                setModeFilter('calibration');
-                setSelectedGroup('rn8209_cal');
-                void onQuickModeWrite(0x0302, 6, '开始校表 (CMD_PREPARE=6)');
-              }}
-            >
-              开始校表 (6)
-            </button>
-            <button
-              className="btn btn-xs btn-warning"
-              disabled={!connected || busy}
-              onClick={() => void onQuickModeWrite(0x0302, 7, '结束校表 (CMD_FINISH=7)')}
-            >
-              结束校表 (7)
-            </button>
-          </div>
-        </div>
+        )}
       </aside>
 
       {/* 右侧主区域 */}
       <div className="work-area">
+        {authBanner}
         {isQuickSelected && quickViewMode === 'cards' ? (
           <QuickConfigView
-            modeLabel={MODE_LABELS[modeFilter]}
+            modeLabel={isBleMode ? '蓝牙无感专控' : MODE_LABELS[modeFilter]}
             sections={activeQuickSections}
             registerMap={registerMap}
             quickActions={quickActions}
             connected={connected}
             busy={busy}
+            writeDisabled={writeDisabled}
+            writeDisabledReason={writeDisabledReason}
             values={values}
             feedbacks={feedbacks}
             draftInputs={draftInputs}
@@ -591,9 +649,13 @@ export function WorkbenchView({
 
             <button
               className="btn btn-warning"
-              disabled={!connected || busy || dirtyVisibleRegs.length === 0}
+              disabled={!connected || busy || writeDisabled || dirtyVisibleRegs.length === 0}
               onClick={() => void onBatchWriteDirty(dirtyVisibleRegs)}
-              title="将已修改的寄存器合并为 0x10 / 0x06 批量写入"
+              title={
+                writeDisabled
+                  ? writeDisabledReason ?? '请先完成设备认证'
+                  : '将已修改的寄存器合并为 0x10 / 0x06 批量写入'
+              }
             >
               <UploadCloud size={14} />
               批量写入 ({dirtyVisibleRegs.length})
