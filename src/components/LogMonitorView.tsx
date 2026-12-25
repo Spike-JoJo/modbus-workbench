@@ -26,6 +26,7 @@ interface LogMonitorViewProps {
   logs: LogEntry[];
   packets: ModbusPacketEntry[];
   connected: boolean;
+  isBleMode?: boolean;
   showLogRelay: boolean;
   relayConfig: LogRelayConfig;
   relayUi: LogRelayUiState;
@@ -78,6 +79,7 @@ export function LogMonitorView({
   logs,
   packets,
   connected,
+  isBleMode = false,
   showLogRelay,
   relayConfig,
   relayUi,
@@ -179,7 +181,7 @@ export function LogMonitorView({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `serial-log-${new Date().toISOString().replace(/[:.]/g, '-')}.log`;
+    a.download = `${isBleMode ? 'ble' : 'serial'}-log-${new Date().toISOString().replace(/[:.]/g, '-')}.log`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -196,7 +198,7 @@ export function LogMonitorView({
       <section className="monitor-pane">
         <div className="toolbar">
           <div className="toolbar-group">
-            <strong>串口日志 / 未解析数据</strong>
+            <strong>{isBleMode ? '蓝牙日志 / 未解析数据' : '串口日志 / 未解析数据'}</strong>
             <select
               className="select select-sm"
               value={sourceFilter}
@@ -256,7 +258,11 @@ export function LogMonitorView({
             <button
               className={`btn btn-xs ${packetsCollapsed ? 'btn-primary' : ''}`}
               onClick={() => togglePacketsCollapsed()}
-              title={packetsCollapsed ? '展开右侧 Modbus RTU 报文监控' : '收起右侧 Modbus RTU 报文监控以扩大串口日志区域'}
+              title={
+                packetsCollapsed
+                  ? '展开右侧 Modbus RTU 报文监控'
+                  : `收起右侧 Modbus RTU 报文监控以扩大${isBleMode ? '蓝牙' : '串口'}日志区域`
+              }
             >
               {packetsCollapsed ? <PanelRightOpen size={12} /> : <PanelRightClose size={12} />}
               {packetsCollapsed ? `显示报文 (${packets.length})` : '隐藏报文'}
@@ -516,7 +522,7 @@ export function LogMonitorView({
         <div className="log-stream">
           {filteredLogs.length === 0 ? (
             <div style={{ color: 'var(--text-dim)', padding: 16 }}>
-              暂无日志。所有非 Modbus 文本以及解析失败/超时的串口字节都会实时输出到这里。
+              暂无日志。所有非 Modbus 文本以及解析失败/超时的{isBleMode ? '蓝牙' : '串口'}字节都会实时输出到这里。
             </div>
           ) : (
             filteredLogs.map((entry) => {
@@ -567,7 +573,7 @@ export function LogMonitorView({
           <input
             className="input mono"
             style={{ flex: 1 }}
-            placeholder="直接向串口发送文本命令..."
+            placeholder={isBleMode ? '直接向蓝牙发送文本命令...' : '直接向串口发送文本命令...'}
             value={sendInput}
             disabled={!connected}
             onChange={(e) => setSendInput(e.target.value)}

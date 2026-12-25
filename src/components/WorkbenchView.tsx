@@ -88,7 +88,11 @@ export function WorkbenchView({
 
   const [modeFilter, setModeFilter] = useState<QuickViewMode>('standard');
   const [selectedGroup, setSelectedGroup] = useState<string>(() =>
-    allQuickSections.length > 0 ? QUICK_GROUP_ID : 'ALL'
+    (isBleMode
+      ? allQuickSections.some((s) => s.transports?.includes('ble'))
+      : allQuickSections.length > 0)
+      ? QUICK_GROUP_ID
+      : 'ALL'
   );
   const [quickViewMode, setQuickViewMode] = useState<'cards' | 'table'>('cards');
   const [listViewMode, setListViewMode] = useState<'table' | 'cards'>(() => {

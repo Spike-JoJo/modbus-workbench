@@ -17,6 +17,7 @@ import {
   saveSessionConfigUnlocked,
   verifyAdminPasscode,
 } from './core/accessControl';
+import type { TransportChannel } from './core/channelRouting';
 import { decodeRegisterValue, encodeRegisterValue } from './core/dataCodec';
 import {
   getEmptyRelayStatus,
@@ -87,7 +88,12 @@ const INITIAL_YMODEM_PROGRESS: YmodemProgress = {
   message: '尚未开始传输。请选择待下发文件并连接串口。',
 };
 
-export function App() {
+export interface AppProps {
+  channel?: TransportChannel;
+}
+
+export function App({ channel = 'serial' }: AppProps) {
+  const isBleMode = channel === 'ble';
   const [isLocal] = useState<boolean>(() => isLocalEnvironment());
   const [sessionUnlocked, setSessionUnlocked] = useState<boolean>(() =>
     loadSessionConfigUnlocked()
@@ -97,8 +103,8 @@ export function App() {
   const [passcodeError, setPasscodeError] = useState<string | null>(null);
   const [verifyingPasscode, setVerifyingPasscode] = useState(false);
 
-  const showLogRelay = isLocal;
-  const canEditConfig = isLocal || sessionUnlocked;
+  const showLogRelay = isLocal && !isBleMode;
+  const canEditConfig = !isBleMode && (isLocal || sessionUnlocked);
 
   const [config, setConfig] = useState<ProtocolConfig>(() => loadSavedProtocolConfig());
   const [activeTab, setActiveTab] = useState<ActiveTab>('workbench');
@@ -106,7 +112,7 @@ export function App() {
 
   const [serialState, setSerialState] = useState<SerialConnectionState>(() => ({
     connected: false,
-    mode: 'webserial',
+    mode: isBleMode ? 'webble' : 'webserial',
     portLabel: '未连接',
     baudRate: config.serialDefaults.baudRate,
     dataBits: config.serialDefaults.dataBits,
@@ -149,12 +155,8 @@ export function App() {
   const [deviceAuthNotice, setDeviceAuthNotice] = useState<string | null>(null);
   const [recoveryKeyPlain, setRecoveryKeyPlain] = useState<string | null>(null);
 
-  const isBleMode =
-    serialState.connected &&
-    (serialState.mode === 'webble' ||
-      (serialState.mode === 'mock' && serialState.mockChannel === 'ble'));
   const bleWriteLocked =
-    isBleMode && deviceAuthStatus?.role !== ModbusAuthRole.L1_USER;
+    isBleMode && serialState.connected && deviceAuthStatus?.role !== ModbusAuthRole.L1_USER;
   const bleWriteLockedReason = !deviceAuthStatus?.pinConfigured
     ? '设备尚未设置初始蓝牙管理 PIN，请先完成首次设置并登录 L1'
     : '蓝牙通道当前为 L0 只读（或恢复模式），请先输入 6 位 PIN 完成 L1 认证后再写入';
@@ -932,6 +934,29 @@ export function App() {
     }
   };
 
+  const runBlePostConnectFlow = async () => {
+    const st = await refreshDeviceAuthStatus(true);
+    if (st) {
+      if (!st.pinConfigured) {
+        setDeviceAuthError(null);
+        setDeviceAuthNotice(null);
+        setDeviceAuthModalMode('setup_init');
+        setDeviceAuthModalOpen(true);
+      } else if (st.role === ModbusAuthRole.L0) {
+        setDeviceAuthError(null);
+        setDeviceAuthNotice(null);
+        setDeviceAuthModalMode('login');
+        setDeviceAuthModalOpen(true);
+      }
+    }
+    const bleReadable = config.registers.filter(
+      (r) => r.transports?.includes('ble') && r.access !== 'wo'
+    );
+    if (bleReadable.length > 0) {
+      void handleBatchRead(bleReadable, true);
+    }
+  };
+
   const handleConnectSerial = async () => {
     try {
       await managerRef.current?.connectWebSerial();
@@ -945,26 +970,7 @@ export function App() {
     try {
       await managerRef.current?.connectWebBluetooth();
       showToast('蓝牙连接成功（仅开放无感蓝牙与认证区）');
-      const st = await refreshDeviceAuthStatus(true);
-      if (st) {
-        if (!st.pinConfigured) {
-          setDeviceAuthError(null);
-          setDeviceAuthNotice(null);
-          setDeviceAuthModalMode('setup_init');
-          setDeviceAuthModalOpen(true);
-        } else if (st.role === ModbusAuthRole.L0) {
-          setDeviceAuthError(null);
-          setDeviceAuthNotice(null);
-          setDeviceAuthModalMode('login');
-          setDeviceAuthModalOpen(true);
-        }
-      }
-      const bleReadable = config.registers.filter(
-        (r) => r.transports?.includes('ble') && r.access !== 'wo'
-      );
-      if (bleReadable.length > 0) {
-        void handleBatchRead(bleReadable, true);
-      }
+      await runBlePostConnectFlow();
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
     }
@@ -972,8 +978,14 @@ export function App() {
 
   const handleConnectMock = async () => {
     try {
-      await managerRef.current?.connectMock();
-      showToast('已启动 Mock 虚拟设备（含混杂日志仿真）');
+      if (isBleMode) {
+        await managerRef.current?.connectMock('ble');
+        showToast('已启动 Mock 虚拟蓝牙桩（无感蓝牙与 PIN 认证仿真）');
+        await runBlePostConnectFlow();
+      } else {
+        await managerRef.current?.connectMock('serial');
+        showToast('已启动 Mock 虚拟设备（含混杂日志仿真）');
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
     }
@@ -1540,6 +1552,9 @@ export function App() {
         : 0;
 
   const handleTabChange = (tab: ActiveTab) => {
+    if (isBleMode && (tab === 'ymodem' || tab === 'config')) {
+      return;
+    }
     if (tab === 'config' && !canEditConfig) {
       handleOpenUnlockModal();
       return;
@@ -1550,7 +1565,8 @@ export function App() {
     }
   };
 
-  const bleAuthBanner = isBleMode ? (
+  const bleAuthBanner =
+    isBleMode && serialState.connected ? (
     <div
       className={`device-auth-banner ${
         deviceAuthStatus?.role === ModbusAuthRole.L1_USER
@@ -1766,7 +1782,7 @@ export function App() {
         />
       )}
 
-      {activeTab === 'ymodem' && (
+      {!isBleMode && activeTab === 'ymodem' && (
         <YmodemView
           serialState={serialState}
           selectedFile={ymodemFile}
@@ -1805,7 +1821,7 @@ export function App() {
         />
       )}
 
-      {activeTab === 'config' && canEditConfig && (
+      {!isBleMode && activeTab === 'config' && canEditConfig && (
         <ConfigEditorView
           config={config}
           onConfigChange={handleConfigChange}
@@ -1819,6 +1835,7 @@ export function App() {
           logs={logs}
           packets={packets}
           connected={serialState.connected}
+          isBleMode={isBleMode}
           showLogRelay={showLogRelay}
           relayConfig={relayConfig}
           relayUi={relayUi}
@@ -1867,7 +1884,7 @@ export function App() {
         onChangePin={handleChangePin}
       />
 
-      {unlockModalOpen && (
+      {!isBleMode && unlockModalOpen && (
         <div
           className="modal-backdrop"
           onClick={() => {

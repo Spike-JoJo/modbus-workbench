@@ -1,5 +1,4 @@
 import { Activity, Bluetooth, Cpu, KeyRound, Lock, Plug, PlugZap, Settings2, ShieldCheck, Terminal, Unlock, Upload } from 'lucide-react';
-import { SerialModbusManager } from '../core/serialManager';
 import { ModbusAuthRole, type DeviceAuthStatus } from '../core/modbusAuth';
 import type { SerialConnectionState } from '../types/serial';
 
@@ -60,8 +59,7 @@ export function TopBar({
   deviceAuthStatus = null,
   onOpenDeviceAuth,
 }: TopBarProps) {
-  const webSerialSupported = SerialModbusManager.isWebSerialSupported();
-  const showSerialParams = webSerialSupported && !isBleMode;
+  const showSerialParams = !isBleMode;
   const dotClass = !serialState.connected
     ? 'brand-dot'
     : serialState.mode === 'mock'
@@ -73,8 +71,8 @@ export function TopBar({
       <div className="topbar-left">
         <div className="brand" title={protocolName}>
           <span className={dotClass} />
-          <Cpu size={16} />
-          <span>Modbus RTU 工作台</span>
+          {isBleMode ? <Bluetooth size={16} /> : <Cpu size={16} />}
+          <span>{isBleMode ? '无感蓝牙工作台' : 'Modbus 串口工作台'}</span>
         </div>
 
         <nav className="nav-tabs">
@@ -122,7 +120,7 @@ export function TopBar({
           </button>
         </nav>
 
-        {!isLocal &&
+        {!isLocal && !isBleMode &&
           (!canEditConfig ? (
             <button
               className="btn btn-xs auth-pill"
@@ -210,21 +208,30 @@ export function TopBar({
 
         {!serialState.connected ? (
           <div className="topbar-connect-actions">
-            {webSerialSupported && (
+            {!isBleMode ? (
               <button className="btn btn-primary" onClick={onConnectSerial}>
                 <Plug size={14} />
                 连接串口
               </button>
+            ) : (
+              <button
+                className="btn btn-primary"
+                onClick={onConnectBluetooth}
+                title="通过 Web Bluetooth 连接 ESP8684 蓝牙透传 (Service 0xA002)"
+              >
+                <Bluetooth size={14} />
+                连接蓝牙
+              </button>
             )}
             <button
-              className="btn btn-primary"
-              onClick={onConnectBluetooth}
-              title="通过 Web Bluetooth 连接 ESP8684 蓝牙透传 (Service 0xA002)"
+              className="btn btn-warning"
+              onClick={onConnectMock}
+              title={
+                isBleMode
+                  ? '无硬件时模拟蓝牙通道无感充电与 PIN 认证流程'
+                  : '无硬件时模拟充电桩响应与混杂日志'
+              }
             >
-              <Bluetooth size={14} />
-              连接蓝牙
-            </button>
-            <button className="btn btn-warning" onClick={onConnectMock} title="无硬件时模拟充电桩响应与混杂日志">
               <PlugZap size={14} />
               模拟设备
             </button>

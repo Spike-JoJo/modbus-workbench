@@ -554,7 +554,9 @@ export class SerialModbusManager {
     }
 
     if (this.state.connected) {
-      const wasBle = this.state.mode === 'webble';
+      const wasBle =
+        this.state.mode === 'webble' ||
+        (this.state.mode === 'mock' && this.state.mockChannel === 'ble');
       this.state = {
         ...this.state,
         connected: false,
