@@ -238,19 +238,17 @@ export function TopBar({
           </div>
         ) : (
           <div className="topbar-connect-actions">
-            {onOpenDeviceAuth && (
+            {isBleMode && onOpenDeviceAuth && (
               <button
                 className={`btn btn-xs device-auth-pill ${
                   deviceAuthStatus?.role === ModbusAuthRole.L1_USER
                     ? 'is-l1'
                     : deviceAuthStatus?.role === ModbusAuthRole.L1_RECOVERY
                       ? 'is-recovery'
-                      : isBleMode
-                        ? 'is-locked'
-                        : ''
+                      : 'is-locked'
                 }`}
                 onClick={onOpenDeviceAuth}
-                title="查看或切换充电桩设备权限（L0 只读 / L1 PIN 认证 / 恢复密钥）"
+                title="查看或切换蓝牙通道设备权限（L0 只读 / L1 PIN 认证 / 恢复密钥）"
               >
                 {deviceAuthStatus?.role === ModbusAuthRole.L1_USER ? (
                   <>
@@ -271,7 +269,7 @@ export function TopBar({
                 ) : (
                   <>
                     <Lock size={12} />
-                    {isBleMode ? 'L0 只读 · 解锁' : '设备认证'}
+                    L0 只读 · 解锁
                   </>
                 )}
               </button>

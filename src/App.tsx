@@ -1730,8 +1730,8 @@ export function App({ channel = 'serial' }: AppProps) {
         ymodemActive={ymodemTransferring}
         ymodemPercent={ymodemPercent}
         isBleMode={isBleMode}
-        deviceAuthStatus={deviceAuthStatus}
-        onOpenDeviceAuth={() => void openDeviceAuthFlow()}
+        deviceAuthStatus={isBleMode ? deviceAuthStatus : null}
+        onOpenDeviceAuth={isBleMode ? () => void openDeviceAuthFlow() : undefined}
       />
 
       {activeTab === 'workbench' && (
@@ -1860,29 +1860,31 @@ export function App({ channel = 'serial' }: AppProps) {
         />
       )}
 
-      <DeviceAuthModal
-        open={deviceAuthModalOpen}
-        mode={deviceAuthModalMode}
-        status={deviceAuthStatus}
-        recoveryKeyPlain={recoveryKeyPlain}
-        busy={deviceAuthBusy}
-        error={deviceAuthError}
-        infoNotice={deviceAuthNotice}
-        onModeChange={(m) => {
-          setDeviceAuthError(null);
-          setDeviceAuthNotice(null);
-          setDeviceAuthModalMode(m);
-        }}
-        onClose={() => setDeviceAuthModalOpen(false)}
-        onRefreshStatus={async () => {
-          await refreshDeviceAuthStatus(false);
-        }}
-        onSetupInitialPin={handleSetupInitialPin}
-        onLoginPin={handleLoginWithPin}
-        onLoginRecovery={handleLoginWithRecovery}
-        onConfirmRecoverySaved={handleConfirmRecoverySaved}
-        onChangePin={handleChangePin}
-      />
+      {isBleMode && (
+        <DeviceAuthModal
+          open={deviceAuthModalOpen}
+          mode={deviceAuthModalMode}
+          status={deviceAuthStatus}
+          recoveryKeyPlain={recoveryKeyPlain}
+          busy={deviceAuthBusy}
+          error={deviceAuthError}
+          infoNotice={deviceAuthNotice}
+          onModeChange={(m) => {
+            setDeviceAuthError(null);
+            setDeviceAuthNotice(null);
+            setDeviceAuthModalMode(m);
+          }}
+          onClose={() => setDeviceAuthModalOpen(false)}
+          onRefreshStatus={async () => {
+            await refreshDeviceAuthStatus(false);
+          }}
+          onSetupInitialPin={handleSetupInitialPin}
+          onLoginPin={handleLoginWithPin}
+          onLoginRecovery={handleLoginWithRecovery}
+          onConfirmRecoverySaved={handleConfirmRecoverySaved}
+          onChangePin={handleChangePin}
+        />
+      )}
 
       {!isBleMode && unlockModalOpen && (
         <div
