@@ -224,8 +224,17 @@ export class MockModbusAuthSlave {
         return undefined;
       }
       if (src === 'ble') {
-        if (inside(0x0320, 0x0325) || inside(MODBUS_AUTH_REG_STATUS_START, MODBUS_AUTH_REG_STATUS_START + 5)) {
+        if (
+          inside(0x0320, 0x0325) ||
+          inside(0x0328, 0x032f) ||
+          inside(MODBUS_AUTH_REG_STATUS_START, MODBUS_AUTH_REG_STATUS_START + 5)
+        ) {
           if (slot.role !== ModbusAuthRole.L0) slot.sessionActiveAtMs = this.nowFn();
+          return undefined;
+        }
+        if (inside(0x0380, 0x049f)) {
+          if (slot.role !== ModbusAuthRole.L1_USER) return 0x04;
+          slot.sessionActiveAtMs = this.nowFn();
           return undefined;
         }
         return 0x02;
@@ -244,8 +253,20 @@ export class MockModbusAuthSlave {
     if (overlaps(MODBUS_AUTH_REG_PIN_START, MODBUS_AUTH_REG_PIN_START + 8)) {
       return addr === MODBUS_AUTH_REG_PIN_START && qty === 9 ? undefined : 0x02;
     }
+    if (overlaps(0x0330, 0x0339)) {
+      const ok = addr === 0x0330 && (qty === 1 || qty === 2 || qty === 10);
+      if (!ok) return 0x02;
+      if (src === 'ble') {
+        if (slot.role !== ModbusAuthRole.L1_USER) return 0x04;
+        slot.sessionActiveAtMs = this.nowFn();
+      }
+      return undefined;
+    }
+    if (overlaps(0x0380, 0x049f)) {
+      return 0x02;
+    }
     if (src === 'ble') {
-      if (inside(0x0320, 0x0325)) {
+      if (inside(0x0320, 0x0325) || inside(0x0328, 0x032f)) {
         if (slot.role !== ModbusAuthRole.L1_USER) return 0x04;
         slot.sessionActiveAtMs = this.nowFn();
         return undefined;

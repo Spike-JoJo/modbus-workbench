@@ -1,7 +1,8 @@
-import { useMemo } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import {
   CheckSquare,
   Cpu,
+  CreditCard,
   DownloadCloud,
   Gauge,
   LayoutGrid,
@@ -29,6 +30,7 @@ import type {
 interface QuickConfigViewProps {
   modeLabel: string;
   sections: QuickSectionDef[];
+  sectionExtras?: Record<string, ReactNode>;
   registerMap: Map<string, RegisterDef>;
   quickActions: RegisterDef[];
   connected: boolean;
@@ -64,6 +66,8 @@ function renderSectionIcon(icon?: QuickSectionIcon) {
       return <Gauge size={15} />;
     case 'wrench':
       return <Wrench size={15} />;
+    case 'card':
+      return <CreditCard size={15} />;
     default:
       return <LayoutGrid size={15} />;
   }
@@ -115,12 +119,20 @@ function getStatusTone(regId: string, rt?: RegisterRuntimeValue): 'ok' | 'warn' 
   if (regId === 'p098_alarm' && rt.rawRegs.length > 0) {
     return rt.rawRegs[0] === 0 ? 'ok' : 'err';
   }
+  if (regId === 'card_wl_bind_window' && rt.rawRegs.length > 0) {
+    return rt.rawRegs[0] > 0 ? 'warn' : 'muted';
+  }
+  if (regId === 'card_wl_last_result' && rt.rawRegs.length > 0) {
+    if (rt.rawRegs[0] === 1) return 'ok';
+    if (rt.rawRegs[0] >= 2) return 'err';
+  }
   return 'muted';
 }
 
 export function QuickConfigView({
   modeLabel,
   sections,
+  sectionExtras,
   registerMap,
   quickActions,
   connected,
@@ -578,6 +590,7 @@ export function QuickConfigView({
                       {fieldRegs.map((reg) => renderFieldRow(reg))}
                     </div>
                   )}
+                  {sectionExtras?.[sec.id]}
                 </div>
               </section>
             );

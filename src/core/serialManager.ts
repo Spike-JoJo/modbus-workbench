@@ -21,6 +21,7 @@ import { AnsiStreamParser, parseAnsiText } from './ansiParser';
 import { MixedStreamSplitter } from './streamSplitter';
 import { MockYmodemBoardReceiver } from './ymodemMockReceiver';
 import { MockModbusAuthSlave, type MockChannelSource } from './mockModbusAuth';
+import { MockCardWhitelistSlave } from './mockCardWhitelist';
 
 export interface SerialManagerListeners {
   onStateChange: (state: SerialConnectionState) => void;
@@ -129,6 +130,7 @@ export class SerialModbusManager {
   private mockAccuMode = 0;
   private mockChannel: MockChannelSource = 'serial';
   private mockAuth = new MockModbusAuthSlave();
+  private mockWhitelist = new MockCardWhitelistSlave({ seedDefaults: true });
   private mockYmodem: MockYmodemBoardReceiver | null = null;
 
   private rawRxHandler: ((chunk: Uint8Array) => void) | null = null;
@@ -1117,12 +1119,32 @@ export class SerialModbusManager {
           this.splitter.push(resp);
           return;
         }
+        const wlRead = this.mockWhitelist.handleRead(addr, qty);
+        if (wlRead.handled) {
+          if (wlRead.exceptionCode !== undefined) {
+            resp = appendCrc16(new Uint8Array([slave, func | 0x80, wlRead.exceptionCode]));
+          } else {
+            const regsOut = wlRead.regs ?? [];
+            const payload = new Uint8Array(3 + regsOut.length * 2);
+            payload[0] = slave;
+            payload[1] = func;
+            payload[2] = regsOut.length * 2;
+            for (let i = 0; i < regsOut.length; i++) {
+              payload[3 + i * 2] = (regsOut[i] >>> 8) & 0xff;
+              payload[3 + i * 2 + 1] = regsOut[i] & 0xff;
+            }
+            resp = appendCrc16(payload);
+          }
+          this.splitter.push(resp);
+          return;
+        }
         const payload = new Uint8Array(3 + qty * 2);
         payload[0] = slave;
         payload[1] = func;
         payload[2] = qty * 2;
         for (let i = 0; i < qty; i++) {
           let val = this.mockRegs.get(addr + i) ?? 0;
+          if (addr + i === 460) val = this.mockWhitelist.getCardEnable() ? 1 : 0;
           // 模拟 ACCU 模式下 0x0000–0x0017 映射变化
           if (this.mockAccuMode === 1 && addr + i === 0) val = 1;
           if (this.mockAccuMode === 1 && addr + i === 13) val = 70;
@@ -1144,8 +1166,21 @@ export class SerialModbusManager {
           this.splitter.push(resp);
           return;
         }
+        const wlWrite = this.mockWhitelist.handleWrite(addr, [val]);
+        if (wlWrite.handled) {
+          resp =
+            wlWrite.exceptionCode !== undefined
+              ? appendCrc16(new Uint8Array([slave, func | 0x80, wlWrite.exceptionCode]))
+              : appendCrc16(txBytes.slice(0, 6));
+          this.splitter.push(resp);
+          return;
+        }
         if (addr === 103 && val === 0xff00) {
           this.mockAuth.onFactoryReset();
+          this.mockWhitelist.onFactoryReset();
+        } else if (addr === 460) {
+          this.mockWhitelist.setCardEnable(val !== 0);
+          this.mockRegs.set(460, val !== 0 ? 1 : 0);
         } else if (addr === 107) {
           this.mockAccuMode = val === 1 ? 1 : 0;
           this.mockRegs.set(107, this.mockAccuMode);
@@ -1204,8 +1239,20 @@ export class SerialModbusManager {
           this.splitter.push(resp);
           return;
         }
+        const wlWrite = this.mockWhitelist.handleWrite(addr, writeRegs);
+        if (wlWrite.handled) {
+          resp =
+            wlWrite.exceptionCode !== undefined
+              ? appendCrc16(new Uint8Array([slave, func | 0x80, wlWrite.exceptionCode]))
+              : appendCrc16(txBytes.slice(0, 6));
+          this.splitter.push(resp);
+          return;
+        }
         for (let i = 0; i < qty; i++) {
           this.mockRegs.set(addr + i, writeRegs[i]);
+          if (addr + i === 460) {
+            this.mockWhitelist.setCardEnable(writeRegs[i] !== 0);
+          }
         }
         resp = appendCrc16(txBytes.slice(0, 6));
       } else {

@@ -107,31 +107,33 @@ export function mergeDefaultQuickMeta(config: ProtocolConfig): ProtocolConfig {
     }
   }
 
-  // 4) 向旧缓存补齐新增的无感蓝牙分组、transports 标记、0x0320–0x0325 与 0x034F 寄存器定义
-  const defBleGroup = def.groups.find((g) => g.id === 'ble_seamless');
-  if (defBleGroup) {
-    if (!next.groups.some((g) => g.id === 'ble_seamless')) {
-      next = { ...next, groups: [...next.groups, structuredClone(defBleGroup)] };
-    } else {
-      let bleGroupPatched = false;
-      const patchedGroups = next.groups.map((g) => {
-        if (g.id === 'ble_seamless' && !g.transports && defBleGroup.transports) {
-          bleGroupPatched = true;
-          return { ...g, transports: [...defBleGroup.transports], description: defBleGroup.description };
+  // 4) 向旧缓存补齐新增的无感蓝牙与白名单卡管理分组、transports 标记及寄存器定义
+  for (const groupId of ['ble_seamless', 'card_whitelist'] as const) {
+    const defGroup = def.groups.find((g) => g.id === groupId);
+    if (defGroup) {
+      if (!next.groups.some((g) => g.id === groupId)) {
+        next = { ...next, groups: [...next.groups, structuredClone(defGroup)] };
+      } else {
+        let groupPatched = false;
+        const patchedGroups = next.groups.map((g) => {
+          if (g.id === groupId && !g.transports && defGroup.transports) {
+            groupPatched = true;
+            return { ...g, transports: [...defGroup.transports], description: defGroup.description };
+          }
+          return g;
+        });
+        if (groupPatched) {
+          next = { ...next, groups: patchedGroups };
         }
-        return g;
-      });
-      if (bleGroupPatched) {
-        next = { ...next, groups: patchedGroups };
       }
     }
-  }
-  const missingBleRegs = def.registers.filter((r) => r.group === 'ble_seamless' && !regIdSet.has(r.id));
-  if (missingBleRegs.length > 0) {
-    const cloned = missingBleRegs.map((r) => structuredClone(r));
-    next = { ...next, registers: [...next.registers, ...cloned] };
-    for (const r of cloned) {
-      regIdSet.add(r.id);
+    const missingRegs = def.registers.filter((r) => r.group === groupId && !regIdSet.has(r.id));
+    if (missingRegs.length > 0) {
+      const cloned = missingRegs.map((r) => structuredClone(r));
+      next = { ...next, registers: [...next.registers, ...cloned] };
+      for (const r of cloned) {
+        regIdSet.add(r.id);
+      }
     }
   }
 

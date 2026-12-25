@@ -5,6 +5,7 @@ import { DeviceAuthModal, type DeviceAuthModalMode } from './components/DeviceAu
 import { LogMonitorView } from './components/LogMonitorView';
 import { TopBar, type ActiveTab } from './components/TopBar';
 import { WorkbenchView } from './components/WorkbenchView';
+import { CardWhitelistPanel } from './components/CardWhitelistPanel';
 import { YmodemView } from './components/YmodemView';
 import {
   getDefaultProtocolConfig,
@@ -46,6 +47,17 @@ import {
   type DeviceAuthSession,
   type DeviceAuthStatus,
 } from './core/modbusAuth';
+import {
+  CARD_WL_MAX_PER_TYPE,
+  bindWhitelistCard,
+  clearAllWhitelistCards,
+  deleteWhitelistCard,
+  listWhitelistCards,
+  readWhitelistStatus,
+  setWhitelistBindWindow,
+  type CardWhitelistEntry,
+  type ParsedWhitelistCard,
+} from './core/cardWhitelist';
 import { stripAnsi } from './core/ansiParser';
 import { formatYmodemFileNameWithMd5 } from './core/md5';
 import { SerialModbusManager } from './core/serialManager';
@@ -154,6 +166,11 @@ export function App({ channel = 'serial' }: AppProps) {
   const [deviceAuthError, setDeviceAuthError] = useState<string | null>(null);
   const [deviceAuthNotice, setDeviceAuthNotice] = useState<string | null>(null);
   const [recoveryKeyPlain, setRecoveryKeyPlain] = useState<string | null>(null);
+
+  const [whitelistEntries, setWhitelistEntries] = useState<CardWhitelistEntry[]>([]);
+  const [whitelistLoading, setWhitelistLoading] = useState(false);
+  const [whitelistLoadedOnce, setWhitelistLoadedOnce] = useState(false);
+  const [whitelistError, setWhitelistError] = useState<string | null>(null);
 
   const bleWriteLocked =
     isBleMode && serialState.connected && deviceAuthStatus?.role !== ModbusAuthRole.L1_USER;
@@ -464,6 +481,9 @@ export function App({ channel = 'serial' }: AppProps) {
           setDeviceAuthError(null);
           setDeviceAuthNotice(null);
           setRecoveryKeyPlain(null);
+          setWhitelistEntries([]);
+          setWhitelistLoadedOnce(false);
+          setWhitelistError(null);
         }
       },
       onLog: (entry) => {
@@ -670,6 +690,8 @@ export function App({ channel = 'serial' }: AppProps) {
         const expiredSession = prev.sessionTtlS > 0 && nextTtl === 0;
         if (expiredSession) {
           setDeviceAuthSession(null);
+          setWhitelistEntries([]);
+          setWhitelistLoadedOnce(false);
         }
         return {
           ...prev,
@@ -780,6 +802,7 @@ export function App({ channel = 'serial' }: AppProps) {
       } else {
         setDeviceAuthModalOpen(false);
       }
+      void refreshWhitelistCardsRef.current?.(true);
     } catch (err) {
       setDeviceAuthError(err instanceof Error ? err.message : String(err));
       await refreshDeviceAuthStatus(true);
@@ -798,7 +821,7 @@ export function App({ channel = 'serial' }: AppProps) {
       const session = await loginWithUserPin(mgr, slaveRef.current, pin);
       setDeviceAuthStatus(session.status);
       setDeviceAuthSession(session);
-      showToast('L1 认证成功，已解锁无感蓝牙写入权限');
+      showToast('L1 认证成功，已解锁无感蓝牙与白名单卡管理权限');
       if (session.status.recoveryState === BleRecoveryState.PENDING_SAVE) {
         const key = await readEncryptedRecoveryKey(
           mgr,
@@ -811,6 +834,7 @@ export function App({ channel = 'serial' }: AppProps) {
       } else {
         setDeviceAuthModalOpen(false);
       }
+      void refreshWhitelistCardsRef.current?.(true);
     } catch (err) {
       setDeviceAuthError(err instanceof Error ? err.message : String(err));
       await refreshDeviceAuthStatus(true);
@@ -926,6 +950,9 @@ export function App({ channel = 'serial' }: AppProps) {
       setDeviceAuthStatus(st);
       setDeviceAuthSession(null);
       setRecoveryKeyPlain(null);
+      setWhitelistEntries([]);
+      setWhitelistLoadedOnce(false);
+      setWhitelistError(null);
       showToast('已退出 L1 认证，回到 L0 只读状态');
     } catch (err) {
       showToast(`退出认证失败：${err instanceof Error ? err.message : String(err)}`);
@@ -969,7 +996,7 @@ export function App({ channel = 'serial' }: AppProps) {
   const handleConnectBluetooth = async () => {
     try {
       await managerRef.current?.connectWebBluetooth();
-      showToast('蓝牙连接成功（仅开放无感蓝牙与认证区）');
+      showToast('蓝牙连接成功（已开放无感蓝牙、白名单卡管理与认证区）');
       await runBlePostConnectFlow();
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
@@ -980,7 +1007,7 @@ export function App({ channel = 'serial' }: AppProps) {
     try {
       if (isBleMode) {
         await managerRef.current?.connectMock('ble');
-        showToast('已启动 Mock 虚拟蓝牙桩（无感蓝牙与 PIN 认证仿真）');
+        showToast('已启动 Mock 虚拟蓝牙桩（无感蓝牙、白名单卡与 PIN 认证仿真）');
         await runBlePostConnectFlow();
       } else {
         await managerRef.current?.connectMock('serial');
@@ -1214,6 +1241,9 @@ export function App({ channel = 'serial' }: AppProps) {
           await handleReadSingle(reg);
           setRegFeedback([reg.id], 'write_ok');
         }
+        if (reg.id === 'card_wl_clear_all' && (!isBleMode || !bleWriteLocked)) {
+          void refreshWhitelistCardsRef.current?.(true);
+        }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         markRegError(reg.id, msg);
@@ -1227,6 +1257,7 @@ export function App({ channel = 'serial' }: AppProps) {
     },
     [
       serialState.connected,
+      bleWriteLocked,
       draftInputs,
       handleReadSingle,
       isBleMode,
@@ -1565,6 +1596,157 @@ export function App({ channel = 'serial' }: AppProps) {
     }
   };
 
+  const refreshWhitelistCardsRef = useRef<((silent?: boolean) => Promise<void>) | null>(null);
+
+  const syncWhitelistStatusRegs = useCallback(
+    (rawRegs: number[]) => {
+      const ids = [
+        'card_wl_enable',
+        'card_wl_bind_window',
+        'card_wl_total_count',
+        'card_wl_logical_count',
+        'card_wl_uid_count',
+        'card_wl_max_per_type',
+        'card_wl_last_result',
+        'card_wl_revision',
+      ];
+      for (let i = 0; i < ids.length && i < rawRegs.length; i++) {
+        const reg = config.registers.find((r) => r.id === ids[i]);
+        if (reg) {
+          applyReadRegs(reg, [rawRegs[i]]);
+        }
+      }
+    },
+    [applyReadRegs, config.registers]
+  );
+
+  const handleRefreshWhitelistCards = useCallback(
+    async (silent = false) => {
+      const mgr = managerRef.current;
+      if (!mgr || !mgr.getState().connected) return;
+      setWhitelistLoading(true);
+      setWhitelistError(null);
+      try {
+        const snap = await listWhitelistCards(mgr, slaveRef.current);
+        syncWhitelistStatusRegs(snap.status.rawRegs);
+        setWhitelistEntries(snap.entries);
+        setWhitelistLoadedOnce(true);
+        if (!silent) {
+          showToast(`已查询白名单卡列表：共 ${snap.entries.length} 张`);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setWhitelistError(msg);
+        if (!silent) {
+          showToast(`查询白名单卡列表失败：${msg}`);
+        }
+        if (isBleMode && msg.includes('0x04')) {
+          void refreshDeviceAuthStatus(true);
+        }
+      } finally {
+        setWhitelistLoading(false);
+      }
+    },
+    [isBleMode, refreshDeviceAuthStatus, showToast, syncWhitelistStatusRegs]
+  );
+
+  refreshWhitelistCardsRef.current = handleRefreshWhitelistCards;
+
+  const handleBindWhitelistCard = useCallback(
+    async (card: ParsedWhitelistCard) => {
+      const mgr = managerRef.current;
+      if (!mgr || !mgr.getState().connected) return;
+      setBusy(true);
+      setWhitelistError(null);
+      try {
+        await bindWhitelistCard(mgr, slaveRef.current, card);
+        showToast(`白名单卡绑定成功：${card.displayId}`);
+        await handleRefreshWhitelistCards(true);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setWhitelistError(msg);
+        showToast(msg);
+        if (isBleMode && msg.includes('0x04')) {
+          void refreshDeviceAuthStatus(true);
+        }
+        throw err;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [handleRefreshWhitelistCards, isBleMode, refreshDeviceAuthStatus, showToast]
+  );
+
+  const handleDeleteWhitelistCard = useCallback(
+    async (entry: CardWhitelistEntry) => {
+      const mgr = managerRef.current;
+      if (!mgr || !mgr.getState().connected) return;
+      setBusy(true);
+      setWhitelistError(null);
+      try {
+        await deleteWhitelistCard(mgr, slaveRef.current, entry);
+        showToast(`已删除白名单卡：${entry.displayId}`);
+        await handleRefreshWhitelistCards(true);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setWhitelistError(msg);
+        showToast(msg);
+        if (isBleMode && msg.includes('0x04')) {
+          void refreshDeviceAuthStatus(true);
+        }
+      } finally {
+        setBusy(false);
+      }
+    },
+    [handleRefreshWhitelistCards, isBleMode, refreshDeviceAuthStatus, showToast]
+  );
+
+  const handleClearAllWhitelistCards = useCallback(async () => {
+    const mgr = managerRef.current;
+    if (!mgr || !mgr.getState().connected) return;
+    setBusy(true);
+    setWhitelistError(null);
+    try {
+      await clearAllWhitelistCards(mgr, slaveRef.current);
+      showToast('已清空全部白名单卡');
+      await handleRefreshWhitelistCards(true);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setWhitelistError(msg);
+      showToast(msg);
+      if (isBleMode && msg.includes('0x04')) {
+        void refreshDeviceAuthStatus(true);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }, [handleRefreshWhitelistCards, isBleMode, refreshDeviceAuthStatus, showToast]);
+
+  const handleSetWhitelistBindWindow = useCallback(
+    async (seconds: number) => {
+      const mgr = managerRef.current;
+      if (!mgr || !mgr.getState().connected) return;
+      setBusy(true);
+      setWhitelistError(null);
+      try {
+        await setWhitelistBindWindow(mgr, slaveRef.current, seconds);
+        showToast(seconds > 0 ? `已开启刷卡绑定窗口 (${seconds}s)` : '已关闭刷卡绑定窗口');
+        const st = await readWhitelistStatus(mgr, slaveRef.current);
+        syncWhitelistStatusRegs(st.rawRegs);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setWhitelistError(msg);
+        showToast(`设置刷卡绑定窗口失败：${msg}`);
+        if (isBleMode && msg.includes('0x04')) {
+          void refreshDeviceAuthStatus(true);
+        }
+      } finally {
+        setBusy(false);
+      }
+    },
+    [isBleMode, refreshDeviceAuthStatus, showToast, syncWhitelistStatusRegs]
+  );
+
   const bleAuthBanner =
     isBleMode && serialState.connected ? (
     <div
@@ -1584,7 +1766,7 @@ export function App({ channel = 'serial' }: AppProps) {
               <strong>L1 已认证</strong>
               <span>
                 {' '}
-                · 已解锁无感蓝牙控制（会话剩余 {deviceAuthStatus.sessionTtlS}s，断开自动失效）
+                · 已解锁无感蓝牙与白名单卡管理（会话剩余 {deviceAuthStatus.sessionTtlS}s，断开自动失效）
               </span>
               {deviceAuthStatus.recoveryState === BleRecoveryState.PENDING_SAVE && (
                 <span className="device-auth-pending-tag"> · 恢复密钥待保存确认</span>
@@ -1608,7 +1790,7 @@ export function App({ channel = 'serial' }: AppProps) {
             <KeyRound size={16} style={{ color: '#fbbf24', flexShrink: 0 }} />
             <div>
               <strong>恢复模式 (仅允许重置 PIN)</strong>
-              <span> · 请先设置新 PIN，再以新 PIN 登录解锁无感蓝牙</span>
+              <span> · 请先设置新 PIN，再以新 PIN 登录解锁无感蓝牙与白名单卡管理</span>
             </div>
           </>
         ) : (
@@ -1618,7 +1800,7 @@ export function App({ channel = 'serial' }: AppProps) {
               <strong>蓝牙通道当前为 L0 只读</strong>
               <span>
                 {' '}
-                · 可读取无感蓝牙状态；修改开关、开启配对或清空绑定前请先输入 6 位 PIN 提权
+                · 可读取无感蓝牙与白名单计数；查卡号明细、绑定/删除卡或修改配置前请先输入 6 位 PIN 提权
                 {deviceAuthStatus?.lockedOut && deviceAuthStatus.lockoutRemainS > 0
                   ? `（锁定冷却中 ${deviceAuthStatus.lockoutRemainS}s）`
                   : ''}
@@ -1742,6 +1924,32 @@ export function App({ channel = 'serial' }: AppProps) {
           writeDisabled={bleWriteLocked}
           writeDisabledReason={bleWriteLockedReason}
           authBanner={bleAuthBanner}
+          sectionExtras={{
+            card_whitelist_card: (
+              <CardWhitelistPanel
+                connected={serialState.connected}
+                busy={busy || ymodemTransferring}
+                isBleMode={isBleMode}
+                writeDisabled={bleWriteLocked}
+                writeDisabledReason={bleWriteLockedReason}
+                entries={whitelistEntries}
+                loading={whitelistLoading}
+                loadedOnce={whitelistLoadedOnce}
+                error={whitelistError}
+                bindRemainingS={values['card_wl_bind_window']?.rawRegs?.[0] ?? 0}
+                totalCount={values['card_wl_total_count']?.rawRegs?.[0] ?? whitelistEntries.length}
+                logicalCount={values['card_wl_logical_count']?.rawRegs?.[0] ?? 0}
+                uidCount={values['card_wl_uid_count']?.rawRegs?.[0] ?? 0}
+                maxPerType={values['card_wl_max_per_type']?.rawRegs?.[0] ?? CARD_WL_MAX_PER_TYPE}
+                onRefreshList={() => handleRefreshWhitelistCards(false)}
+                onBindCard={handleBindWhitelistCard}
+                onDeleteCard={handleDeleteWhitelistCard}
+                onClearAll={handleClearAllWhitelistCards}
+                onSetBindWindow={handleSetWhitelistBindWindow}
+                onRequestAuth={isBleMode ? () => void openDeviceAuthFlow() : undefined}
+              />
+            ),
+          }}
           values={values}
           feedbacks={feedbacks}
           draftInputs={draftInputs}

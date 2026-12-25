@@ -32,6 +32,7 @@ interface WorkbenchViewProps {
   writeDisabled?: boolean;
   writeDisabledReason?: string;
   authBanner?: ReactNode;
+  sectionExtras?: Record<string, ReactNode>;
   values: Record<string, RegisterRuntimeValue>;
   feedbacks: Record<string, RegisterFeedback>;
   draftInputs: Record<string, string>;
@@ -65,6 +66,7 @@ export function WorkbenchView({
   writeDisabled = false,
   writeDisabledReason,
   authBanner,
+  sectionExtras,
   values,
   feedbacks,
   draftInputs,
@@ -444,14 +446,14 @@ export function WorkbenchView({
                 onClick={() => setSelectedGroup(QUICK_GROUP_ID)}
                 title={
                   isBleMode
-                    ? '无感蓝牙专用控制卡片'
+                    ? '蓝牙开放功能控制卡片（无感蓝牙与白名单卡）'
                     : `当前模式（${MODE_LABELS[modeFilter]}）的专属常用配置`
                 }
               >
                 <span className="group-quick-label">
                   <Star size={13} />
                   {isBleMode
-                    ? '无感蓝牙卡片'
+                    ? '蓝牙功能卡片'
                     : `常用配置 (${MODE_LABELS[modeFilter].replace('模式', '')})`}
                 </span>
                 <span className="val-hex">{quickRegisterIdList.length}</span>
@@ -461,7 +463,7 @@ export function WorkbenchView({
               className={`group-item ${selectedGroup === 'ALL' ? 'active' : ''}`}
               onClick={() => setSelectedGroup('ALL')}
             >
-              <span>{isBleMode ? '无感蓝牙寄存器列表' : '全部可见寄存器'}</span>
+              <span>{isBleMode ? '蓝牙开放寄存器' : '全部可见寄存器'}</span>
               <span className="val-hex">
                 {transportRegisters.filter((r) => matchesModeFilter(r.modeTag)).length}
               </span>
@@ -550,8 +552,9 @@ export function WorkbenchView({
         {authBanner}
         {isQuickSelected && quickViewMode === 'cards' ? (
           <QuickConfigView
-            modeLabel={isBleMode ? '蓝牙无感专控' : MODE_LABELS[modeFilter]}
+            modeLabel={isBleMode ? '蓝牙管理（无感蓝牙 + 白名单卡）' : MODE_LABELS[modeFilter]}
             sections={activeQuickSections}
+            sectionExtras={sectionExtras}
             registerMap={registerMap}
             quickActions={quickActions}
             connected={connected}

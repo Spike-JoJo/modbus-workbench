@@ -66,6 +66,13 @@
       "modeTag": "common",
       "transports": ["serial", "ble"],
       "description": "0x0320–0x0325 无感蓝牙开关、手动配对窗口、绑定手机管理与状态（蓝牙通道需 L1 PIN 认证后写入）"
+    },
+    {
+      "id": "card_whitelist",
+      "name": "白名单刷卡管理 (RFID)",
+      "modeTag": "common",
+      "transports": ["serial", "ble"],
+      "description": "0x0328–0x0339 与 0x0380–0x049F 本地白名单卡绑定、查询列表、指定删除与全部清空（蓝牙通道需 L1 认证后查看卡号与写入）"
     }
   ],
   "quickSections": [
@@ -168,6 +175,28 @@
         "ble_smls_max_bonds",
         "ble_smls_state",
         "ble_auth_reset"
+      ]
+    },
+    {
+      "id": "card_whitelist_card",
+      "title": "白名单卡管理",
+      "subtitle": "上位机直绑/刷卡录入、查询已绑张数与卡号列表、指定删除及清空（蓝牙通道查卡号与修改需 L1 认证）",
+      "icon": "card",
+      "modes": ["standard"],
+      "transports": ["serial", "ble"],
+      "kpiRegisterIds": [
+        "card_wl_total_count",
+        "card_wl_logical_count",
+        "card_wl_uid_count",
+        "card_wl_bind_window"
+      ],
+      "registerIds": [
+        "card_wl_enable",
+        "card_wl_bind_window",
+        "card_wl_total_count",
+        "card_wl_logical_count",
+        "card_wl_uid_count",
+        "card_wl_last_result"
       ]
     },
     {
@@ -1994,6 +2023,156 @@
       "modeTag": "common",
       "transports": ["serial"],
       "description": "0x034F：仅限串口运维兜底；写入 0xFF00 清空蓝牙管理 PIN 与恢复密钥，并重新开启 10 分钟首次激活窗口"
+    },
+    {
+      "id": "card_wl_enable",
+      "code": "CARD_00",
+      "name": "本地白名单刷卡使能",
+      "group": "card_whitelist",
+      "address": 808,
+      "length": 1,
+      "readFunc": 3,
+      "writeFunc": 6,
+      "access": "rw",
+      "dataType": "uint16",
+      "enumMap": {
+        "0": "禁用",
+        "1": "使能"
+      },
+      "modeTag": "common",
+      "transports": ["serial", "ble"],
+      "description": "0x0328：本地白名单刷卡启充开关（与 P461 同源；蓝牙通道写入需 L1 认证）"
+    },
+    {
+      "id": "card_wl_bind_window",
+      "code": "CARD_01",
+      "name": "刷卡绑定窗口 (秒)",
+      "group": "card_whitelist",
+      "address": 809,
+      "length": 1,
+      "readFunc": 3,
+      "writeFunc": 6,
+      "access": "rw",
+      "dataType": "uint16",
+      "unit": "s",
+      "modeTag": "common",
+      "transports": ["serial", "ble"],
+      "description": "0x0329：读=当前刷卡录入剩余秒数；写 1~300 开启刷卡录入窗口（推荐 30s），写 0 立即关闭（蓝牙需 L1 认证）"
+    },
+    {
+      "id": "card_wl_total_count",
+      "code": "CARD_02",
+      "name": "已绑定白名单总数",
+      "group": "card_whitelist",
+      "address": 810,
+      "length": 1,
+      "readFunc": 3,
+      "access": "ro",
+      "dataType": "uint16",
+      "unit": "张",
+      "modeTag": "common",
+      "transports": ["serial", "ble"],
+      "description": "0x032A：当前已绑定逻辑卡与物理 UID 卡总张数（上限 32 张，各 16 张）"
+    },
+    {
+      "id": "card_wl_logical_count",
+      "code": "CARD_03",
+      "name": "已绑定逻辑卡数",
+      "group": "card_whitelist",
+      "address": 811,
+      "length": 1,
+      "readFunc": 3,
+      "access": "ro",
+      "dataType": "uint16",
+      "unit": "张",
+      "modeTag": "common",
+      "transports": ["serial", "ble"],
+      "description": "0x032B：已绑定的 16 位 61 开头逻辑卡号数量（上限 16 张）"
+    },
+    {
+      "id": "card_wl_uid_count",
+      "code": "CARD_04",
+      "name": "已绑定物理卡 (UID) 数",
+      "group": "card_whitelist",
+      "address": 812,
+      "length": 1,
+      "readFunc": 3,
+      "access": "ro",
+      "dataType": "uint16",
+      "unit": "张",
+      "modeTag": "common",
+      "transports": ["serial", "ble"],
+      "description": "0x032C：已绑定的 4/7/10 字节物理 UID 卡数量（上限 16 张）"
+    },
+    {
+      "id": "card_wl_max_per_type",
+      "code": "CARD_05",
+      "name": "单类绑定上限",
+      "group": "card_whitelist",
+      "address": 813,
+      "length": 1,
+      "readFunc": 3,
+      "access": "ro",
+      "dataType": "uint16",
+      "unit": "张",
+      "modeTag": "common",
+      "transports": ["serial", "ble"],
+      "description": "0x032D：逻辑卡与物理卡各自的容量上限（默认各 16 张，合计 32 张）"
+    },
+    {
+      "id": "card_wl_last_result",
+      "code": "CARD_06",
+      "name": "最近卡操作结果",
+      "group": "card_whitelist",
+      "address": 814,
+      "length": 1,
+      "readFunc": 3,
+      "access": "ro",
+      "dataType": "uint16",
+      "enumMap": {
+        "0": "空闲",
+        "1": "成功",
+        "2": "卡号格式无效",
+        "3": "卡号已存在",
+        "4": "白名单已满",
+        "5": "未找到该卡",
+        "6": "卡存储未就绪",
+        "7": "Flash存储失败"
+      },
+      "modeTag": "common",
+      "transports": ["serial", "ble"],
+      "description": "0x032E：最近一次白名单卡绑定/删除/清空操作的细分结果码"
+    },
+    {
+      "id": "card_wl_revision",
+      "code": "CARD_07",
+      "name": "白名单版本号",
+      "group": "card_whitelist",
+      "address": 815,
+      "length": 1,
+      "readFunc": 3,
+      "access": "ro",
+      "dataType": "uint16",
+      "modeTag": "common",
+      "transports": ["serial", "ble"],
+      "description": "0x032F：每次绑定、删除或清空递增，用于校验卡列表快照一致性"
+    },
+    {
+      "id": "card_wl_clear_all",
+      "code": "CARD_08",
+      "name": "清空全部白名单卡",
+      "group": "card_whitelist",
+      "address": 816,
+      "length": 1,
+      "writeFunc": 6,
+      "access": "wo",
+      "dataType": "trigger",
+      "triggerValue": 65280,
+      "dangerous": true,
+      "isolatedWrite": true,
+      "modeTag": "common",
+      "transports": ["serial", "ble"],
+      "description": "0x0330：写入 0xFF00 清空全部已绑定逻辑卡与物理 UID 卡并关闭录入窗口（蓝牙需 L1 认证）；10 寄存器 FC10 写入支持添加/指定删除"
     }
   ]
 }

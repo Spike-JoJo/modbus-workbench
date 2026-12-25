@@ -94,7 +94,7 @@ export interface RegisterDef {
 
 export type QuickViewMode = 'standard' | 'accu' | 'calibration';
 
-export type QuickSectionIcon = 'device' | 'server' | 'ethernet' | 'wifi' | 'cellular' | 'gauge' | 'wrench';
+export type QuickSectionIcon = 'device' | 'server' | 'ethernet' | 'wifi' | 'cellular' | 'gauge' | 'wrench' | 'card';
 
 export interface QuickSectionDef {
   id: string;

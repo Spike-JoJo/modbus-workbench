@@ -328,37 +328,46 @@ describe('modbusAuth: BLE 通道隔离、600s 首次激活、恢复密钥闭环�
 });
 
 describe('协议点表与蓝牙视图通道过滤一致性', () => {
-  it('默认点表通过 schema 校验，BLE 仅开放无感蓝牙区且不暴露串口重置指令', () => {
+  it('默认点表通过 schema 校验，BLE 仅开放无感蓝牙与白名单卡区且不暴露串口重置指令', () => {
     const cfg = getDefaultProtocolConfig();
     const res = validateProtocolConfig(cfg);
     expect(res.valid).toBe(true);
 
     const bleRegs = cfg.registers.filter((r) => r.transports?.includes('ble'));
-    expect(bleRegs.map((r) => r.address)).toEqual([0x0320, 0x0321, 0x0322, 0x0323, 0x0324, 0x0325]);
+    expect(bleRegs.map((r) => r.address)).toEqual([
+      0x0320, 0x0321, 0x0322, 0x0323, 0x0324, 0x0325,
+      0x0328, 0x0329, 0x032a, 0x032b, 0x032c, 0x032d, 0x032e, 0x032f, 0x0330,
+    ]);
 
     const resetReg = cfg.registers.find((r) => r.id === 'ble_auth_reset');
     expect(resetReg).toBeDefined();
     expect(resetReg?.address).toBe(0x034f);
     expect(resetReg?.transports).toEqual(['serial']);
 
-    // 旧缓存迁移也能正确补齐 transports 与 ble_auth_reset
+    // 旧缓存迁移也能正确补齐 transports、card_whitelist 与 ble_auth_reset
     const legacy = structuredClone(cfg);
+    legacy.groups = legacy.groups
+      .filter((g) => g.id !== 'card_whitelist')
+      .map((g) => {
+        const copy = { ...g };
+        delete copy.transports;
+        return copy;
+      });
     legacy.registers = legacy.registers
-      .filter((r) => r.id !== 'ble_auth_reset')
+      .filter((r) => r.id !== 'ble_auth_reset' && r.group !== 'card_whitelist')
       .map((r) => {
         const copy = { ...r };
         delete copy.transports;
         return copy;
       });
-    legacy.groups = legacy.groups.map((g) => {
-      const copy = { ...g };
-      delete copy.transports;
-      return copy;
-    });
+    legacy.quickSections = legacy.quickSections?.filter((s) => s.id !== 'card_whitelist_card');
     const migrated = mergeDefaultQuickMeta(legacy);
     expect(migrated.registers.filter((r) => r.transports?.includes('ble')).map((r) => r.address)).toEqual([
       0x0320, 0x0321, 0x0322, 0x0323, 0x0324, 0x0325,
+      0x0328, 0x0329, 0x032a, 0x032b, 0x032c, 0x032d, 0x032e, 0x032f, 0x0330,
     ]);
     expect(migrated.registers.some((r) => r.id === 'ble_auth_reset')).toBe(true);
+    expect(migrated.groups.some((g) => g.id === 'card_whitelist')).toBe(true);
+    expect(migrated.quickSections?.some((s) => s.id === 'card_whitelist_card')).toBe(true);
   });
 });

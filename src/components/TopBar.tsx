@@ -72,7 +72,7 @@ export function TopBar({
         <div className="brand" title={protocolName}>
           <span className={dotClass} />
           {isBleMode ? <Bluetooth size={16} /> : <Cpu size={16} />}
-          <span>{isBleMode ? '无感蓝牙工作台' : 'Modbus 串口工作台'}</span>
+          <span>{isBleMode ? '蓝牙管理工作台' : 'Modbus 串口工作台'}</span>
         </div>
 
         <nav className="nav-tabs">
@@ -81,7 +81,7 @@ export function TopBar({
             onClick={() => onTabChange('workbench')}
           >
             <Activity size={14} />
-            {isBleMode ? '无感蓝牙' : '工作台'}
+            {isBleMode ? '蓝牙管理' : '工作台'}
           </button>
           {!isBleMode && (
             <button
